@@ -168,10 +168,11 @@ Topic entropy: **≥ 24 random characters**. Example (no `/+=`):
 openssl rand -base64 24 | tr -d '/+='
 ```
 
-Put that in `notify.json` `ntfy.topic` (and a second value in
-`approvalsReplyTopic`; it is required and must differ from the topic).
-There is no `examples/notify.json` yet; this rule lives here until one
-exists.
+Put that in `ntfy.topic` and a second, different value in
+`ntfy.approvalsReplyTopic` (Keychain via `apple-tasks secret set`, env, or
+`notify.json`; see `examples/notify.json`). The reply topic is required:
+approvals refuse to run without one, and refuse a reply topic equal to the
+main topic.
 
 **`apple-tasks-server`.** Token from `APPLE_TASKS_SERVE_TOKEN` or
 `serve.json`. Bind: `tailscale` (Tailscale IPv4, else `127.0.0.1`) or

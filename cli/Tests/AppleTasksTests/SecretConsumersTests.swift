@@ -93,7 +93,28 @@ final class SecretConsumersTests: XCTestCase {
     func testApprovalsReplyTopicIsNeverDerived() throws {
         try Secrets.store.set(Secrets.ntfyTopic, "kc-topic")
         XCTAssertNil(NotifyConfig.resolveApprovalsReplyTopic(nil))
-        XCTAssertThrowsError(try ApprovalTopics.resolve())
+        XCTAssertThrowsError(try ApprovalTopics.resolve(nil))
+    }
+
+    func testApprovalTopicsRefuseReplyEqualToMainTopic() {
+        let config = NotifyConfig(
+            ntfy: .init(topic: "same-topic", server: nil),
+            quietHours: nil,
+            approvalsReplyTopic: "same-topic")
+        XCTAssertThrowsError(try ApprovalTopics.resolve(config)) { error in
+            XCTAssertTrue("\(error)".contains("must differ"), "\(error)")
+        }
+    }
+
+    func testApprovalTopicsResolveExplicitReply() throws {
+        let config = NotifyConfig(
+            ntfy: .init(topic: "main-topic", server: "https://ntfy.example"),
+            quietHours: nil,
+            approvalsReplyTopic: "reply-topic")
+        let resolved = try ApprovalTopics.resolve(config)
+        XCTAssertEqual(resolved.server, "https://ntfy.example")
+        XCTAssertEqual(resolved.topic, "main-topic")
+        XCTAssertEqual(resolved.replyTopic, "reply-topic")
     }
 
     func testApprovalTokensAreFullLength() {
@@ -160,6 +181,7 @@ final class SecretConsumersTests: XCTestCase {
         XCTAssertTrue(topic.note?.contains("mode 644, expected 600") == true,
                       "expected mode note, got \(topic.note ?? "nil")")
         XCTAssertTrue(topic.note?.contains("plaintext — move with: apple-tasks secret migrate --apply") == true)
+        XCTAssertEqual(byName[Secrets.ntfyApprovalsReplyTopic]?.source, SecretSource.missing.rawValue)
 
         let serve = try XCTUnwrap(byName[Secrets.serveToken])
         XCTAssertEqual(serve.source, SecretSource.keychain.rawValue)

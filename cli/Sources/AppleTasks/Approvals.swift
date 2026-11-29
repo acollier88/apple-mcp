@@ -57,7 +57,10 @@ enum ApprovalTopics {
     /// the notification topic: a derived "<topic>-approvals" is guessable by
     /// anyone who learns the main topic (#28).
     static func resolve() throws -> (server: String, topic: String, replyTopic: String) {
-        let config = NotifyConfig.load()
+        try resolve(NotifyConfig.load())
+    }
+
+    static func resolve(_ config: NotifyConfig?) throws -> (server: String, topic: String, replyTopic: String) {
         guard let topic = NotifyConfig.resolveTopic(config) else {
             throw AppleTasksError.saveFailed(
                 "approvals need an ntfy topic: apple-tasks secret set ntfy.topic, or {\"ntfy\": {\"topic\": \"...\"}} at \(NotifyConfig.url.path)")

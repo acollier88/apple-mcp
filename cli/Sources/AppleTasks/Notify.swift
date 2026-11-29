@@ -17,8 +17,8 @@ struct NotifyConfig: Codable {
     /// `--force` overrides for priority pings.
     let quietHours: TimeWindow?
     /// Approvals (IDEAS #39): reply topic the Approve/Deny buttons publish
-    /// to. Defaults to "<topic>-approvals". Topics are the secret — keep it
-    /// as unguessable as the main topic.
+    /// to. Required for approvals, and must differ from the main topic (#28).
+    /// Topics are the secret — keep it as unguessable as the main topic.
     let approvalsReplyTopic: String?
 
     static var url: URL {
@@ -39,8 +39,8 @@ struct NotifyConfig: Codable {
     }
 
     /// env APPLE_TASKS_NTFY_APPROVALS_TOPIC → keychain ntfy.approvalsReplyTopic
-    /// → notify.json approvalsReplyTopic → "<topic>-approvals" (source of the
-    /// derived one = the topic's source)
+    /// → notify.json approvalsReplyTopic. No derived default (#28): approvals
+    /// refuse to run until an explicit reply topic is configured.
     static func resolveApprovalsReplyTopic(_ config: NotifyConfig?) -> Secrets.Resolved? {
         if let explicit = Secrets.resolve(
             env: Secrets.ntfyApprovalsReplyTopicEnv,

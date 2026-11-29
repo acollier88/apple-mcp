@@ -1,0 +1,10 @@
+{
+  "ntfy": {
+    "server": "https://ntfy.sh",
+    "topic": "REPLACE-with-a-long-random-name"
+  },
+  "approvalsReplyTopic": "REPLACE-with-a-different-long-random-name",
+  "quietHours": {
+    "notBetween": ["22:00", "07:00"]
+  }
+}

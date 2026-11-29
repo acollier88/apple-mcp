@@ -5,6 +5,7 @@ Starter configs — copy into `~/.config/apple-tasks/`, never commit your real o
 | File | Purpose |
 |------|---------|
 | `agents.json` | Dispatcher lanes: **cursor**, **hermes** (House / Home Assistant), **doctor** (Home Doctor: enqueue heals), **heal** (host ops, no worktree), claude, antigravity/agy, triage. `modelPrefs.auto` is the pool for `[auto]` with no provider tag. |
+| `notify.json` | ntfy push + approvals. Both topics are the secret: use two **different** long random names (e.g. `openssl rand -base64 24 \| tr -d '/+='`). `approvalsReplyTopic` is required for `approve request`/`check`; it is no longer derived from `topic`. Prefer the Keychain: `apple-tasks secret set ntfy.topic` / `ntfy.approvalsReplyTopic`. |
 
 ```bash
 mkdir -p ~/.config/apple-tasks
