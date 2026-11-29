@@ -2,10 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import os from "node:os";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { cli, defineTool, fail, ok, okJson, opt, positionals, trackTool } from "../lib";
+import { callerFor, cli, defineTool, fail, ok, okJson, opt, positionals, trackTool } from "../lib";
 import { eventSchema, suggestionSchema, tagsField, taskSchema } from "../schemas";
 
 const execFileAsync = promisify(execFile);
@@ -14,7 +15,7 @@ const FINDMY_SIDECAR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), "../../../tools/findmy/findmy-sidecar.py");
 // Prefer the dedicated venv (created per sidecar setup docs), else system python.
 const FINDMY_VENV_PYTHON = path.join(
-  process.env.HOME ?? "", ".config/apple-tasks/findmy/venv/bin/python3");
+  os.homedir(), ".config/apple-tasks/findmy/venv/bin/python3");
 const FINDMY_PYTHON =
   process.env.APPLE_TASKS_FINDMY_PYTHON ??
   (existsSync(FINDMY_VENV_PYTHON) ? FINDMY_VENV_PYTHON : "python3");
@@ -207,8 +208,17 @@ export function registerMiscTools(server: McpServer): void {
       annotations: shortcutRunAnnotations,
     },
     async ({ name, input }) => {
+      const caller = callerFor();
+      if (caller.toLowerCase().startsWith("agent:")) {
+        process.stderr.write(
+          `[apple-tasks-mcp] shortcut_run refused caller=${caller} name=${JSON.stringify(name)}\n`
+        );
+        return fail("shortcut_run is refused for dispatched agent sessions (not audited or approval-gated).");
+      }
+      process.stderr.write(
+        `[apple-tasks-mcp] shortcut_run caller=${caller} name=${JSON.stringify(name)}\n`
+      );
       const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises");
-      const os = await import("node:os");
       const dir = await mkdtemp(path.join(os.tmpdir(), "apple-tasks-"));
       const outPath = path.join(dir, "out.txt");
       try {
