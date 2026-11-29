@@ -525,6 +525,7 @@ extension Dispatch {
                                  agentTag: agentTag, argv: finalArgv, repo: cwd, runCwd: runCwd,
                                  worktree: worktreePath, branch: branchName,
                                  timeoutMinutes: agent.timeoutMinutes,
+                                 timeoutSeconds: agent.timeoutSeconds,
                                  envPolicy: envPolicy,
                                  displayCommand: displayArgv.joined(separator: " "),
                                  logPath: logURL.path,
