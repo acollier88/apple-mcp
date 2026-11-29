@@ -101,9 +101,9 @@ enum MenuBarFetch {
     }
 
     private static let failureQueries: [(label: String, args: [String])] = [
-        ("Failed", ["dispatches", "--status", "failed", "--limit", "8"]),
-        ("Timeout", ["dispatches", "--status", "timeout", "--limit", "5"]),
-        ("Aborted", ["dispatches", "--status", "aborted", "--limit", "5"]),
+        ("Failed", ["dispatches"] + CLI.opt("--status", "failed") + CLI.opt("--limit", "8")),
+        ("Timeout", ["dispatches"] + CLI.opt("--status", "timeout") + CLI.opt("--limit", "5")),
+        ("Aborted", ["dispatches"] + CLI.opt("--status", "aborted") + CLI.opt("--limit", "5")),
     ]
 
     /// `includeReviews` runs `dispatches --status pending-review`, which also
@@ -112,7 +112,7 @@ enum MenuBarFetch {
     static func load(includeReviews: Bool) -> Raw {
         var raw = Raw()
         if let json = capture(
-            ["dispatches", "--status", "running", "--limit", "20"],
+            ["dispatches"] + CLI.opt("--status", "running") + CLI.opt("--limit", "20"),
             label: "Running", errors: &raw.errors) {
             raw.runningJSON = json
             raw.runningOK = true
@@ -138,7 +138,7 @@ enum MenuBarFetch {
 
         if includeReviews {
             if let json = capture(
-                ["dispatches", "--status", "pending-review", "--limit", "20"],
+                ["dispatches"] + CLI.opt("--status", "pending-review") + CLI.opt("--limit", "20"),
                 label: "Reviews", errors: &raw.errors) {
                 raw.reviewJSON = json
                 raw.reviewOK = true
@@ -147,7 +147,7 @@ enum MenuBarFetch {
             }
         }
         if let json = capture(
-            ["approve", "list", "--status", "pending", "--limit", "50"],
+            ["approve", "list"] + CLI.opt("--status", "pending") + CLI.opt("--limit", "50"),
             label: "Approvals", errors: &raw.errors) {
             raw.approvalJSON = json
             raw.approvalOK = true
@@ -215,8 +215,7 @@ final class LedgerWatcher: ObservableObject {
     static let failureStatuses: Set<String> = ["failed", "timeout", "aborted"]
 
     private static var configDir: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/apple-tasks", isDirectory: true)
+        PrivateConfigIO.configDirectory()
     }
 
     private static var watchPaths: [String] {
@@ -281,12 +280,12 @@ final class LedgerWatcher: ObservableObject {
     }
 
     func pause(for duration: String) async {
-        await mutate(["dispatch-pause", "--for", duration], success: "Paused for \(duration)")
+        await mutate(["dispatch-pause"] + CLI.opt("--for", duration), success: "Paused for \(duration)")
     }
 
     func pauseUntilSevenAM() async {
         let until = PauseSchedule.untilSevenAM()
-        await mutate(["dispatch-pause", "--until", until], success: "Paused until 7am")
+        await mutate(["dispatch-pause"] + CLI.opt("--until", until), success: "Paused until 7am")
     }
 
     func resume() async {
@@ -296,7 +295,7 @@ final class LedgerWatcher: ObservableObject {
     /// Kill switch (#68): pause indefinitely, cancel every running dispatch,
     /// turn off research / heal enqueue / playbooks. Resume undoes it.
     func stopAll() async {
-        await mutate(["stop", "--all", "--reason", "menu bar"], success: "Stopped all dispatch")
+        await mutate(["stop", "--all"] + CLI.opt("--reason", "menu bar"), success: "Stopped all dispatch")
     }
 
     /// Mac-side answer (`approve answer`). The audit log records the caller.
@@ -306,7 +305,7 @@ final class LedgerWatcher: ObservableObject {
         defer { answering.remove(token) }
         let verdict = approve ? "approve" : "deny"
         do {
-            _ = try await runCLI(["approve", "answer", token, verdict])
+            _ = try await runCLI(["approve", "answer"] + CLI.positionals(token, verdict))
             flash(approve ? "Approved \(token)" : "Denied \(token)")
         } catch {
             flash(MenuBarText.oneLine(error.localizedDescription))

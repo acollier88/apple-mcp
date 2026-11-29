@@ -77,6 +77,19 @@ enum CLI {
     static let triageIntentTimeout: TimeInterval = 60
     static let statusIntentTimeout: TimeInterval = 120
 
+    /// Option + value argv safe for values starting with `-` (#32).
+    /// `swift-argument-parser` rejects `--flag -x` ("Missing value") and `--flag=`,
+    /// so non-empty values use `--flag=value` and empty values keep `[flag, ""]`.
+    static func opt(_ flag: String, _ value: String) -> [String] {
+        value.isEmpty ? [flag, ""] : ["\(flag)=\(value)"]
+    }
+
+    /// Trailing positional arguments behind `--` so values starting with `-`
+    /// are never parsed as options (#32). Must be placed last in `args`.
+    static func positionals(_ values: String...) -> [String] {
+        values.isEmpty ? [] : ["--"] + values
+    }
+
     /// Shell out to apple-tasks. `timeout` kills a hung process (SIGTERM, then
     /// SIGKILL after one second). Default is 30 s — long enough for list/add,
     /// short enough that Siri cannot hang. Drain stdout/stderr on background
@@ -184,9 +197,9 @@ struct QueryAgentTasksIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        var args = ["list", "--status", "open"]
-        if let tag, !tag.isEmpty { args += ["--tag", tag] }
-        if let list, !list.isEmpty { args += ["--list", list] }
+        var args = ["list"] + CLI.opt("--status", "open")
+        if let tag, !tag.isEmpty { args += CLI.opt("--tag", tag) }
+        if let list, !list.isEmpty { args += CLI.opt("--list", list) }
         let json = try CLI.run(args, timeout: CLI.defaultTimeout)
 
         struct Task: Decodable {
@@ -231,12 +244,12 @@ struct CreateAgentTaskIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        var args = ["add", "--list", list]
+        var args = ["add"] + CLI.opt("--list", list)
         for tag in tags.split(separator: ",") {
             let trimmed = tag.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { args += ["--tag", trimmed] }
+            if !trimmed.isEmpty { args += CLI.opt("--tag", trimmed) }
         }
-        args.append(taskTitle)
+        args += CLI.positionals(taskTitle)
         _ = try CLI.run(args, timeout: CLI.defaultTimeout)
         return .result(dialog: IntentDialog(stringLiteral: "Added \"\(taskTitle)\" to \(list)."))
     }
@@ -257,7 +270,7 @@ struct TriageInboxIntent: AppIntent, LongRunningIntent {
         let outcome = try await performBackgroundTask {
             progress.totalUnitCount = 1
             defer { progress.completedUnitCount = 1 }
-            let json = try CLI.run(["triage", "--inbox", inbox, "--apply"], timeout: CLI.triageIntentTimeout)
+            let json = try CLI.run(["triage"] + CLI.opt("--inbox", inbox) + ["--apply"], timeout: CLI.triageIntentTimeout)
             // Parse the small result to speak a count; fall back to raw on any change.
             var spoken = "Triage complete."
             if let data = json.data(using: .utf8),
@@ -292,7 +305,7 @@ struct AgentStatusIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
         var args = ["digest"]
-        if let since, !since.isEmpty { args += ["--since", since] }
+        if let since, !since.isEmpty { args += CLI.opt("--since", since) }
         let json = try CLI.run(args, timeout: CLI.statusIntentTimeout)
 
         struct Digest: Decodable {

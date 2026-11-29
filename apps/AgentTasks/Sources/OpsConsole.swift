@@ -289,9 +289,9 @@ struct ProposedTab: View {
         defer { busyId = nil }
         do {
             if accept {
-                _ = try CLI.run(["proposals", "accept", String(id)], timeout: CLI.statusIntentTimeout)
+                _ = try CLI.run(["proposals", "accept"] + CLI.positionals(String(id)), timeout: CLI.statusIntentTimeout)
             } else {
-                _ = try CLI.run(["proposals", "dismiss", String(id)])
+                _ = try CLI.run(["proposals", "dismiss"] + CLI.positionals(String(id)))
             }
             await reload()
         } catch {
@@ -498,7 +498,7 @@ struct ActivityTab: View {
                       let actions = obj["actions"] as? [[String: Any]] else { return "Triage done" }
                 // Triage only classifies untagged inbox items; remirror so any
                 // tags it just wrote (and other open [auto] work) get native hashtags.
-                _ = try? CLI.run(["remirror-tags", "--tag", "auto", "--status", "open"], timeout: 120)
+                _ = try? CLI.run(["remirror-tags"] + CLI.opt("--tag", "auto") + CLI.opt("--status", "open"), timeout: 120)
                 if actions.isEmpty { return "Inbox clear — mirrored open [auto] tags" }
                 let agents = actions.filter { ($0["kind"] as? String) == "agent" }.count
                 let personal = actions.filter { ($0["kind"] as? String) == "personal" }.count
@@ -521,7 +521,7 @@ struct ActivityTab: View {
         statusCaption = nil
         let summary: String = await Task.detached {
             do {
-                let json = try CLI.run(["remirror-tags", "--tag", "auto", "--status", "open"], timeout: 120)
+                let json = try CLI.run(["remirror-tags"] + CLI.opt("--tag", "auto") + CLI.opt("--status", "open"), timeout: 120)
                 let rows = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]) ?? []
                 let ok = rows.filter { ($0["nativeTags"] as? Bool) == true }.count
                 let failed = rows.filter { ($0["nativeTags"] as? Bool) == false }.count
@@ -546,7 +546,7 @@ struct ActivityTab: View {
         isLoading = true
         do {
             let jsonString = try await Task.detached {
-                try CLI.run(["log", "--limit", "100"], timeout: 30)
+                try CLI.run(["log"] + CLI.opt("--limit", "100"), timeout: 30)
             }.value
             let decoded = try JSONDecoder().decode([AuditEvent].self, from: Data(jsonString.utf8))
             await MainActor.run {
@@ -753,11 +753,11 @@ struct DispatchesTab: View {
         let filter = statusFilter
         do {
             let jsonString = try await Task.detached {
-                var args = ["dispatches", "--limit", "50"]
+                var args = ["dispatches"] + CLI.opt("--limit", "50")
                 if review {
-                    args += ["--status", "pending-review"]
+                    args += CLI.opt("--status", "pending-review")
                 } else if let filter {
-                    args += ["--status", filter]
+                    args += CLI.opt("--status", filter)
                 }
                 return try CLI.run(args, timeout: 30)
             }.value
@@ -784,7 +784,7 @@ struct DispatchesTab: View {
     private func refreshPendingReviewCount() async {
         do {
             let jsonString = try await Task.detached {
-                try CLI.run(["dispatches", "--status", "pending-review", "--limit", "50"], timeout: 30)
+                try CLI.run(["dispatches"] + CLI.opt("--status", "pending-review") + CLI.opt("--limit", "50"), timeout: 30)
             }.value
             let decoded = try JSONDecoder().decode([DispatchLedgerRow].self, from: Data(jsonString.utf8))
             await MainActor.run { self.pendingReviewCount = decoded.count }
@@ -796,7 +796,7 @@ struct DispatchesTab: View {
     private func discardDispatch(_ row: DispatchLedgerRow) async {
         do {
             let json = try await Task.detached {
-                try CLI.run(["dispatch-discard", String(row.id)], timeout: 60)
+                try CLI.run(["dispatch-discard"] + CLI.positionals(String(row.id)), timeout: 60)
             }.value
             let result = try? JSONDecoder().decode(DispatchDiscardResult.self, from: Data(json.utf8))
             await MainActor.run {
@@ -1064,7 +1064,7 @@ enum DispatchRetryCLI {
     static func requeue(_ target: String, label: String) async -> String {
         do {
             let json = try await Task.detached {
-                try CLI.run(["dispatch-retry", target], timeout: 30)
+                try CLI.run(["dispatch-retry"] + CLI.positionals(target), timeout: 30)
             }.value
             let title = (try? JSONDecoder().decode(Result.self, from: Data(json.utf8)))?.title ?? label
             return "Re-queued “\(title)” — runs on the next dispatch pass"

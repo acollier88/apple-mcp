@@ -203,7 +203,7 @@ struct TaskEntityQuery: EntityStringQuery, IndexedEntityQuery {
             let completed: Bool
             let notes: String?
         }
-        let json = try CLI.run(["list", "--status", "open"])
+        let json = try CLI.run(["list"] + CLI.opt("--status", "open"))
         let tasks = (try? JSONDecoder().decode([Task].self, from: Data(json.utf8))) ?? []
         return tasks.map { task in
             TaskEntity(
@@ -234,11 +234,11 @@ struct CreateReminderIntent {
     var locationTrigger: LocationTriggerEntity?
 
     func perform() async throws -> some IntentResult & ReturnsValue<TaskEntity> {
-        var args = ["add", "--list", list?.name ?? "Code Tasks"]
+        var args = ["add"] + CLI.opt("--list", list?.name ?? "Code Tasks")
         let allTags = tags.isEmpty ? ["siri"] : Array(tags)
-        for tag in allTags { args += ["--tag", tag] }
-        if let note { args += ["--notes", String(note.characters)] }
-        args.append(title)
+        for tag in allTags { args += CLI.opt("--tag", tag) }
+        if let note { args += CLI.opt("--notes", String(note.characters)) }
+        args += CLI.positionals(title)
         let json = try CLI.run(args)
 
         struct Created: Decodable {
@@ -274,28 +274,28 @@ struct UpdateReminderIntent {
     var locationTrigger: LocationTriggerEntity?
 
     func perform() async throws -> some IntentResult & ReturnsValue<TaskEntity> {
-        var args = ["update", target.id]
-        if let title { args += ["--title", title] }
-        if let note { args += ["--notes", String(note.characters)] }
-        if let list { args += ["--list", list.name] }
+        var options: [String] = []
+        if let title { options += CLI.opt("--title", title) }
+        if let note { options += CLI.opt("--notes", String(note.characters)) }
+        if let list { options += CLI.opt("--list", list.name) }
         if let tags {
-            for tag in tags.subtracting(target.tags) { args += ["--add-tag", tag] }
-            for tag in target.tags.subtracting(tags) { args += ["--remove-tag", tag] }
+            for tag in tags.subtracting(target.tags) { options += CLI.opt("--add-tag", tag) }
+            for tag in target.tags.subtracting(tags) { options += CLI.opt("--remove-tag", tag) }
         }
         if let dueDate, let date = Calendar.current.date(from: dueDate) {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = dueDate.hour != nil ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd"
-            args += ["--due", formatter.string(from: date)]
+            options += CLI.opt("--due", formatter.string(from: date))
         }
-        if args.count > 2 {
-            _ = try CLI.run(args)
+        if !options.isEmpty {
+            _ = try CLI.run(["update"] + options + CLI.positionals(target.id))
         }
         if let isCompleted {
-            _ = try CLI.run([isCompleted ? "complete" : "uncomplete", target.id])
+            _ = try CLI.run([isCompleted ? "complete" : "uncomplete"] + CLI.positionals(target.id))
         }
 
-        let json = try CLI.run(["show", target.id])
+        let json = try CLI.run(["show"] + CLI.positionals(target.id))
         struct Task: Decodable {
             let id: String
             let title: String
@@ -322,7 +322,7 @@ struct DeleteRemindersIntent {
 
     func perform() async throws -> some IntentResult {
         for entity in entities {
-            _ = try CLI.run(["delete", entity.id])
+            _ = try CLI.run(["delete"] + CLI.positionals(entity.id))
         }
         return .result()
     }
@@ -338,7 +338,7 @@ struct CreateListIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<PlanEntity> {
         struct Created: Decodable { let id: String; let name: String }
-        let json = try CLI.run(["lists", "add", name])
+        let json = try CLI.run(["lists", "add"] + CLI.positionals(name))
         let created = try JSONDecoder().decode(Created.self, from: Data(json.utf8))
         return .result(value: PlanEntity(id: created.id, name: created.name))
     }
