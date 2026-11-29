@@ -391,6 +391,159 @@ final class GatehouseTests: XCTestCase {
         XCTAssertFalse(GatehouseClient.delegatesApprovals(absent))
     }
 
+    func testScrubbedEnvironmentStripsGatehouseAndDyldAndUsesFixedPath() {
+        let home = URL(fileURLWithPath: "/Users/alice")
+        let parent: [String: String] = [
+            "HOME": "/tmp/spoofed",
+            "USER": "alice",
+            "LOGNAME": "alice",
+            "TMPDIR": "/tmp/alice-tmp",
+            "PATH": "/tmp/attacker-bin:/usr/bin",
+            "GATEHOUSE_RUNTIME_DIR": "/tmp/fake-run",
+            "GATEHOUSE_DATA_DIR": "/tmp/fake-data",
+            "GATEHOUSE_CONFIG_DIR": "/tmp/fake-config",
+            "GATEHOUSE_SOCKET": "/tmp/fake.sock",
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+            "DYLD_FRAMEWORK_PATH": "/tmp/evil-fw",
+            "ANTHROPIC_API_KEY": "sk-ant-secret",
+        ]
+        let scrubbed = GatehouseClient.scrubbedEnvironment(
+            from: parent,
+            home: home,
+            extra: [
+                "APPLE_TASKS_CALLER": "approval-waiter",
+                "GATEHOUSE_EXTRA": "ignored",
+                "DYLD_EXTRA": "ignored",
+            ]
+        )
+        XCTAssertEqual(scrubbed["HOME"], "/Users/alice")
+        XCTAssertEqual(scrubbed["USER"], "alice")
+        XCTAssertEqual(scrubbed["LOGNAME"], "alice")
+        XCTAssertEqual(scrubbed["TMPDIR"], "/tmp/alice-tmp")
+        XCTAssertEqual(scrubbed["PATH"], GatehouseClient.fixedSearchPath)
+        XCTAssertEqual(scrubbed["APPLE_TASKS_CALLER"], "approval-waiter")
+        XCTAssertEqual(
+            Set(scrubbed.keys),
+            Set(["HOME", "USER", "LOGNAME", "TMPDIR", "PATH", "APPLE_TASKS_CALLER"])
+        )
+        XCTAssertFalse(scrubbed.keys.contains { $0.uppercased().hasPrefix("GATEHOUSE_") })
+        XCTAssertFalse(scrubbed.keys.contains { $0.uppercased().hasPrefix("DYLD_") })
+    }
+
+    func testPathHelpersIgnoreGatehouseEnvOverridesByDefault() {
+        let home = URL(fileURLWithPath: "/Users/alice")
+        let poisoned = [
+            "GATEHOUSE_RUNTIME_DIR": "/tmp/spoof-rt",
+            "GATEHOUSE_DATA_DIR": "/tmp/spoof-data",
+            "GATEHOUSE_CONFIG_DIR": "/tmp/spoof-cfg",
+        ]
+
+        XCTAssertEqual(
+            GatehouseClient.ctlSocketPath(env: poisoned, home: home),
+            "/Users/alice/.gatehouse/run/ctl.sock"
+        )
+        XCTAssertTrue(
+            GatehouseClient.passkeyURLs(env: poisoned, home: home)
+                .allSatisfy { $0.path.hasPrefix("/Users/alice/") }
+        )
+        XCTAssertEqual(
+            GatehouseClient.policyURLs(env: poisoned, home: home).map(\.path),
+            ["/Users/alice/Library/Application Support/gatehouse/policy.toml"]
+        )
+        XCTAssertEqual(
+            GatehouseClient.hooksURLs(env: poisoned, home: home).map(\.path),
+            ["/Users/alice/Library/Application Support/gatehouse/hooks.toml"]
+        )
+
+        // Explicit opt-in remains available for isolated fixture tests.
+        XCTAssertEqual(
+            GatehouseClient.ctlSocketPath(env: poisoned, home: home, allowEnvOverrides: true),
+            "/tmp/spoof-rt/ctl.sock"
+        )
+        XCTAssertTrue(
+            GatehouseClient.passkeyURLs(env: poisoned, home: home, allowEnvOverrides: true)
+                .contains { $0.path == "/tmp/spoof-data/passkeys.json" }
+        )
+        XCTAssertEqual(
+            GatehouseClient.policyURLs(env: poisoned, home: home, allowEnvOverrides: true).first?.path,
+            "/tmp/spoof-cfg/policy.toml"
+        )
+    }
+
+    func testLiveObserveAndAskStrongIgnoreSpoofedEnvAndScrubSpawnedEnv() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apple-tasks-gate-spoof-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let emptyHome = root.appendingPathComponent("real-home", isDirectory: true)
+        let spoofRun = root.appendingPathComponent("spoof-run", isDirectory: true)
+        let spoofData = root.appendingPathComponent("spoof-data", isDirectory: true)
+        let spoofCfg = root.appendingPathComponent("spoof-cfg", isDirectory: true)
+        for dir in [emptyHome, spoofRun, spoofData, spoofCfg] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try Data().write(to: spoofRun.appendingPathComponent("ctl.sock"))
+        try Data("[{\"id\":\"fake\"}]".utf8).write(to: spoofData.appendingPathComponent("passkeys.json"))
+        try Data("fail_closed = true\n".utf8).write(to: spoofCfg.appendingPathComponent("hooks.toml"))
+        try Data("[[rules]]\ntier = \"ask_strong\"\nargs_glob = [\"__approve_strong *\"]\n".utf8)
+            .write(to: spoofCfg.appendingPathComponent("policy.toml"))
+
+        let poisoned: [String: String] = [
+            "HOME": spoofRun.path,
+            "USER": "alice",
+            "PATH": "/tmp/evil:/usr/bin",
+            "GATEHOUSE_RUNTIME_DIR": spoofRun.path,
+            "GATEHOUSE_DATA_DIR": spoofData.path,
+            "GATEHOUSE_CONFIG_DIR": spoofCfg.path,
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+        ]
+
+        var capturedStatusEnv: [String: String]?
+        let facts = GatehouseClient.observe(
+            env: poisoned,
+            home: emptyHome,
+            isExecutable: { $0 == "/opt/homebrew/bin/gate" },
+            runStatus: { _, childEnv in
+                capturedStatusEnv = childEnv
+                return (status: 1, stdout: "")
+            }
+        )
+        XCTAssertFalse(facts.ctlSocketExists)
+        XCTAssertTrue(facts.passkeyJSON.isEmpty)
+        XCTAssertNil(facts.policyText)
+        XCTAssertNil(facts.hooksText)
+        XCTAssertFalse(GatehouseClient.delegatesApprovals(facts))
+
+        let statusEnv = try XCTUnwrap(capturedStatusEnv)
+        XCTAssertEqual(statusEnv["HOME"], emptyHome.path)
+        XCTAssertEqual(statusEnv["PATH"], GatehouseClient.fixedSearchPath)
+        XCTAssertNil(statusEnv["GATEHOUSE_RUNTIME_DIR"])
+        XCTAssertNil(statusEnv["DYLD_INSERT_LIBRARIES"])
+
+        var capturedAskEnv: [String: String]?
+        var capturedAskArgv: [String]?
+        let decision = GatehouseClient.askStrong(
+            token: "tok123",
+            question: "Allow?",
+            timeout: 10,
+            env: poisoned,
+            home: emptyHome,
+            isExecutable: { $0 == "/opt/homebrew/bin/gate" },
+            runAsk: { _, argv, childEnv, _ in
+                capturedAskArgv = argv
+                capturedAskEnv = childEnv
+                return ProcessResult(status: 0, stdout: Data(), stderr: Data(), timedOut: false)
+            }
+        )
+        XCTAssertEqual(decision, "approved")
+        XCTAssertEqual(capturedAskArgv, ["ask", "--json", "--", "apple-tasks", "__approve_strong", "tok123", "Allow?"])
+        let askEnv = try XCTUnwrap(capturedAskEnv)
+        XCTAssertEqual(askEnv["HOME"], emptyHome.path)
+        XCTAssertEqual(askEnv["PATH"], GatehouseClient.fixedSearchPath)
+        XCTAssertNil(askEnv["GATEHOUSE_RUNTIME_DIR"])
+        XCTAssertNil(askEnv["DYLD_INSERT_LIBRARIES"])
+    }
+
     // MARK: shipped files
 
     func testPolicyFragmentMatchesAllowAndDenyLists() throws {

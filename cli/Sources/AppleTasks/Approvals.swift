@@ -255,35 +255,37 @@ struct ApproveCheck: AsyncParsableCommand {
 
     /// One poll pass: expire overdue rows, then scan the reply topic for
     /// "approve <token>" / "deny <token>" since the request was made.
-    static func refresh(token: String) async throws -> AuditDB.ApprovalRow {
-        guard let row = AuditDB.shared.approvalRows(token: token).first else {
+    static func refresh(
+        token: String,
+        db: AuditDB = .shared,
+        resolveTopics: () throws -> (server: String, topic: String, replyTopic: String) = ApprovalTopics.resolve,
+        fetch: (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+    ) async throws -> AuditDB.ApprovalRow {
+        guard let row = db.approvalRows(token: token).first else {
             throw AppleTasksError.saveFailed("no approval with token '\(token)'")
         }
         guard row.status == "pending" else { return row }
 
         let iso = ISO8601DateFormatter()
         if let expires = row.expiresAt, let expiresDate = iso.date(from: expires), Date() > expiresDate {
-            _ = AuditDB.shared.answerApproval(token: token, status: "expired", via: "timeout")
-            AuditDB.shared.record(command: "approve expire", taskId: row.taskId, detail: token)
-            return AuditDB.shared.approvalRows(token: token).first ?? row
+            _ = db.answerApproval(token: token, status: "expired", via: "timeout")
+            db.record(command: "approve expire", taskId: row.taskId, detail: token)
+            return db.approvalRows(token: token).first ?? row
         }
 
         // A gatehouse-delegated request is answered by gatehouse only.
-        if AuditDB.shared.getState(GatehouseClient.channelKey(token)) == "gatehouse" {
+        if db.getState(GatehouseClient.channelKey(token)) == "gatehouse" {
             return row
         }
-        let (server, _, replyTopic) = try ApprovalTopics.resolve()
+        let (server, _, replyTopic) = try resolveTopics()
         let since = iso.date(from: row.requestedAt).map { Int($0.timeIntervalSince1970) } ?? 0
         guard let url = URL(string: "\(server)/\(replyTopic)/json?poll=1&since=\(since)") else { return row }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("apple-tasks/0.1 (+approvals)", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await fetch(request),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let body = String(data: data, encoding: .utf8) else {
             return row // poll failure leaves the row pending; next check retries
-        }
-        if ProcessInfo.processInfo.environment["APPROVE_DEBUG"] != nil {
-            FileHandle.standardError.write(Data("poll \(url) -> \(http.statusCode): \(body)\n".utf8))
         }
 
         struct NtfyMessage: Codable {
@@ -300,13 +302,13 @@ struct ApproveCheck: AsyncParsableCommand {
             case "deny \(token)": verdict = "denied"
             default: verdict = nil
             }
-            if let verdict, AuditDB.shared.answerApproval(token: token, status: verdict, via: "ntfy") {
-                AuditDB.shared.record(command: "approve answer", taskId: row.taskId,
-                                      detail: "\(token): \(verdict) via ntfy")
+            if let verdict, db.answerApproval(token: token, status: verdict, via: "ntfy") {
+                db.record(command: "approve answer", taskId: row.taskId,
+                          detail: "\(token): \(verdict) via ntfy")
                 break
             }
         }
-        return AuditDB.shared.approvalRows(token: token).first ?? row
+        return db.approvalRows(token: token).first ?? row
     }
 }
 
@@ -393,6 +395,20 @@ struct ApproveGateWait: AsyncParsableCommand {
         }
     }
 
+    /// Minimal scrubbed environment for the detached `approve gate-wait` child:
+    /// strips `GATEHOUSE_*`, `DYLD_*`, and untrusted `PATH` / secrets while
+    /// tagging audit rows with `APPLE_TASKS_CALLER=approval-waiter`.
+    static func waiterEnvironment(
+        from parent: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [String: String] {
+        GatehouseClient.scrubbedEnvironment(
+            from: parent,
+            home: home,
+            extra: ["APPLE_TASKS_CALLER": "approval-waiter"]
+        )
+    }
+
     /// `posix_spawn` with `POSIX_SPAWN_SETSID`: a new session, so the
     /// dispatcher's process-group cleanup after the agent exits does not kill
     /// the waiter. stdio is /dev/null. Returns false if the spawn failed.
@@ -412,10 +428,10 @@ struct ApproveGateWait: AsyncParsableCommand {
         let argv = [exe, "approve", "gate-wait", token, "--timeout-seconds", String(timeoutSeconds)]
         var cArgs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
         defer { for p in cArgs { free(p) } }
-        var environment = ProcessInfo.processInfo.environment
-        // Audit rows from the waiter say who recorded the answer.
-        environment["APPLE_TASKS_CALLER"] = "approval-waiter"
-        let env = environment.map { "\($0.key)=\($0.value)" }
+        let environment = waiterEnvironment()
+        let env = environment.keys.sorted().compactMap { key in
+            environment[key].map { "\(key)=\($0)" }
+        }
         var cEnv: [UnsafeMutablePointer<CChar>?] = env.map { strdup($0) } + [nil]
         defer { for p in cEnv { free(p) } }
         var pid: pid_t = 0

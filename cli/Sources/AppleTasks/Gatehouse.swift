@@ -9,7 +9,7 @@ struct GatehouseProbeFacts: Equatable {
     var passkeyJSON: [Data] = []
     /// Text of a hooks marker file, when one was readable.
     var hooksText: String?
-    /// `~/.gatehouse/run/ctl.sock` (or `$GATEHOUSE_RUNTIME_DIR/ctl.sock`) exists.
+    /// `~/.gatehouse/run/ctl.sock` exists.
     var ctlSocketExists: Bool = false
     /// Text of the host gatehouse `policy.toml`, when one was readable.
     var policyText: String? = nil
@@ -129,37 +129,89 @@ enum GatehouseClient {
         }
     }
 
+    static let fixedSearchPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+    /// Minimal scrubbed environment for spawning `gate` (`status` / `ask`) and
+    /// the detached `approve gate-wait` child: only `HOME`, `USER`, `LOGNAME`,
+    /// `TMPDIR`, a fixed `PATH`, and explicit `extra` entries. Explicitly
+    /// strips `GATEHOUSE_*` and `DYLD_*` so an untrusted caller cannot spoof
+    /// `ctl.sock` / config roots or inject dynamic libraries.
+    static func scrubbedEnvironment(
+        from parent: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        extra: [String: String] = [:]
+    ) -> [String: String] {
+        var out: [String: String] = [
+            "HOME": home.path,
+            "PATH": fixedSearchPath,
+        ]
+        let user = parent["USER"].flatMap { $0.isEmpty ? nil : $0 } ?? NSUserName()
+        if !user.isEmpty {
+            out["USER"] = user
+        }
+        let logname = parent["LOGNAME"].flatMap { $0.isEmpty ? nil : $0 } ?? out["USER"]
+        if let logname, !logname.isEmpty {
+            out["LOGNAME"] = logname
+        }
+        let tmpdir = parent["TMPDIR"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? FileManager.default.temporaryDirectory.path
+        if !tmpdir.isEmpty {
+            out["TMPDIR"] = tmpdir
+        }
+        for (key, value) in extra {
+            let upper = key.uppercased()
+            guard !upper.hasPrefix("GATEHOUSE_"), !upper.hasPrefix("DYLD_") else { continue }
+            out[key] = value
+        }
+        return out.filter { key, _ in
+            let upper = key.uppercased()
+            return !upper.hasPrefix("GATEHOUSE_") && !upper.hasPrefix("DYLD_")
+        }
+    }
+
     /// Live probe. Never throws. Does not run during unit tests unless a test
-    /// calls it; doctor and `approve request` are the callers.
+    /// calls it; doctor and `approve request` are the callers. By default
+    /// (`allowEnvOverrides == false`), `GATEHOUSE_*` overrides in `env` are
+    /// ignored and paths resolve strictly under `home`.
     static func observe(
         env: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        allowEnvOverrides: Bool = false,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
+        runStatus: ((URL, [String: String]) -> (status: Int32, stdout: String)?)? = nil
     ) -> GatehouseProbeFacts {
         var facts = GatehouseProbeFacts()
-        if let gate = gateExecutable(home: home),
-           let result = try? ProcessRunner.run(
-            gate,
-            ["status"],
-            environment: env,
-            timeout: 3
-        ) {
-            facts.statusCode = result.status
-            facts.statusStdout = result.stdoutString
+        let childEnv = scrubbedEnvironment(from: env, home: home)
+        if let gate = gateExecutable(home: home, isExecutable: isExecutable) {
+            if let runStatus {
+                if let outcome = runStatus(gate, childEnv) {
+                    facts.statusCode = outcome.status
+                    facts.statusStdout = outcome.stdout
+                }
+            } else if let result = try? ProcessRunner.run(
+                gate,
+                ["status"],
+                environment: childEnv,
+                timeout: 3
+            ) {
+                facts.statusCode = result.status
+                facts.statusStdout = result.stdoutString
+            }
         }
-        let socket = ctlSocketPath(env: env, home: home)
+        let socket = ctlSocketPath(env: env, home: home, allowEnvOverrides: allowEnvOverrides)
         facts.ctlSocketExists = FileManager.default.fileExists(atPath: socket)
-        for url in passkeyURLs(env: env, home: home) {
+        for url in passkeyURLs(env: env, home: home, allowEnvOverrides: allowEnvOverrides) {
             if let data = try? Data(contentsOf: url), !data.isEmpty {
                 facts.passkeyJSON.append(data)
             }
         }
-        for url in policyURLs(env: env, home: home) {
+        for url in policyURLs(env: env, home: home, allowEnvOverrides: allowEnvOverrides) {
             if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
                 facts.policyText = text
                 break
             }
         }
-        for url in hooksURLs(env: env, home: home) {
+        for url in hooksURLs(env: env, home: home, allowEnvOverrides: allowEnvOverrides) {
             if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
                 facts.hooksText = text
                 break
@@ -168,9 +220,13 @@ enum GatehouseClient {
         return facts
     }
 
-    static func ctlSocketPath(env: [String: String], home: URL) -> String {
+    static func ctlSocketPath(
+        env: [String: String] = [:],
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        allowEnvOverrides: Bool = false
+    ) -> String {
         let root: URL
-        if let raw = env["GATEHOUSE_RUNTIME_DIR"], !raw.isEmpty {
+        if allowEnvOverrides, let raw = env["GATEHOUSE_RUNTIME_DIR"], !raw.isEmpty {
             root = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
         } else {
             root = home.appendingPathComponent(".gatehouse/run", isDirectory: true)
@@ -178,9 +234,13 @@ enum GatehouseClient {
         return root.appendingPathComponent("ctl.sock").path
     }
 
-    static func passkeyURLs(env: [String: String], home: URL) -> [URL] {
+    static func passkeyURLs(
+        env: [String: String] = [:],
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        allowEnvOverrides: Bool = false
+    ) -> [URL] {
         var roots: [URL] = []
-        if let raw = env["GATEHOUSE_DATA_DIR"], !raw.isEmpty {
+        if allowEnvOverrides, let raw = env["GATEHOUSE_DATA_DIR"], !raw.isEmpty {
             roots.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
         }
         roots.append(home.appendingPathComponent("Library/Application Support/gatehouse", isDirectory: true))
@@ -190,16 +250,25 @@ enum GatehouseClient {
         }
     }
 
-    /// Same roots as `hooksURLs`: `$GATEHOUSE_CONFIG_DIR`, then Application Support.
-    static func policyURLs(env: [String: String], home: URL) -> [URL] {
-        hooksURLs(env: env, home: home).map {
+    /// Same roots as `hooksURLs`: Application Support (plus `$GATEHOUSE_CONFIG_DIR`
+    /// only when tests explicitly set `allowEnvOverrides: true`).
+    static func policyURLs(
+        env: [String: String] = [:],
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        allowEnvOverrides: Bool = false
+    ) -> [URL] {
+        hooksURLs(env: env, home: home, allowEnvOverrides: allowEnvOverrides).map {
             $0.deletingLastPathComponent().appendingPathComponent("policy.toml")
         }
     }
 
-    static func hooksURLs(env: [String: String], home: URL) -> [URL] {
+    static func hooksURLs(
+        env: [String: String] = [:],
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        allowEnvOverrides: Bool = false
+    ) -> [URL] {
         var roots: [URL] = []
-        if let raw = env["GATEHOUSE_CONFIG_DIR"], !raw.isEmpty {
+        if allowEnvOverrides, let raw = env["GATEHOUSE_CONFIG_DIR"], !raw.isEmpty {
             roots.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
         }
         roots.append(home.appendingPathComponent("Library/Application Support/gatehouse", isDirectory: true))
@@ -226,14 +295,30 @@ enum GatehouseClient {
     /// shipped policy fragment marks `ask_strong`. A missing `gate` binary
     /// yields nil (the row stays pending). Run from the detached
     /// `approve gate-wait` process, not from the agent's own call.
-    static func askStrong(token: String, question: String, timeout: TimeInterval) -> String? {
-        guard let gate = gateExecutable() else { return nil }
+    static func askStrong(
+        token: String,
+        question: String,
+        timeout: TimeInterval,
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
+        runAsk: ((URL, [String], [String: String], TimeInterval) throws -> ProcessResult)? = nil
+    ) -> String? {
+        guard let gate = gateExecutable(home: home, isExecutable: isExecutable) else { return nil }
+        let childEnv = scrubbedEnvironment(from: env, home: home)
+        let argv = ["ask", "--json", "--", "apple-tasks", "__approve_strong", token, question]
+        let budget = max(timeout, 1)
         let result: ProcessResult
         do {
-            result = try ProcessRunner.run(
-                gate,
-                ["ask", "--json", "--", "apple-tasks", "__approve_strong", token, question],
-                timeout: max(timeout, 1))
+            if let runAsk {
+                result = try runAsk(gate, argv, childEnv, budget)
+            } else {
+                result = try ProcessRunner.run(
+                    gate,
+                    argv,
+                    environment: childEnv,
+                    timeout: budget)
+            }
         } catch {
             return nil
         }
