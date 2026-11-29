@@ -400,7 +400,7 @@ struct ApproveGateWait: AsyncParsableCommand {
     /// tagging audit rows with `APPLE_TASKS_CALLER=approval-waiter`.
     static func waiterEnvironment(
         from parent: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser
+        home: URL = GatehouseClient.trustedHome()
     ) -> [String: String] {
         GatehouseClient.scrubbedEnvironment(
             from: parent,

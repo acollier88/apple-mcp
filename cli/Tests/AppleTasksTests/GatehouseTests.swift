@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import apple_tasks
 
@@ -542,6 +543,53 @@ final class GatehouseTests: XCTestCase {
         XCTAssertEqual(askEnv["PATH"], GatehouseClient.fixedSearchPath)
         XCTAssertNil(askEnv["GATEHOUSE_RUNTIME_DIR"])
         XCTAssertNil(askEnv["DYLD_INSERT_LIBRARIES"])
+    }
+
+    func testTrustedHomeAndDefaultScrubbedEnvIgnoreCFFixedUserHome() throws {
+        let pwDir = try XCTUnwrap(getpwuid(getuid())?.pointee.pw_dir).withMemoryRebound(
+            to: CChar.self, capacity: 1
+        ) { String(cString: $0) }
+        let expectedHome = URL(fileURLWithPath: pwDir, isDirectory: true).standardizedFileURL.path
+
+        let spoof = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cffixed-spoof-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL.path
+
+        let saved: String?
+        if let raw = getenv("CFFIXED_USER_HOME") {
+            saved = String(cString: raw)
+        } else {
+            saved = nil
+        }
+        setenv("CFFIXED_USER_HOME", spoof, 1)
+        defer {
+            if let saved {
+                setenv("CFFIXED_USER_HOME", saved, 1)
+            } else {
+                unsetenv("CFFIXED_USER_HOME")
+            }
+        }
+
+        XCTAssertNotEqual(GatehouseClient.trustedHome().standardizedFileURL.path, spoof)
+        XCTAssertEqual(GatehouseClient.trustedHome().standardizedFileURL.path, expectedHome)
+
+        let scrubbed = GatehouseClient.scrubbedEnvironment(
+            from: ["CFFIXED_USER_HOME": spoof, "USER": "tester"],
+            extra: ["CFFIXED_USER_HOME": spoof]
+        )
+        XCTAssertNotEqual(scrubbed["HOME"], spoof)
+        XCTAssertEqual(URL(fileURLWithPath: try XCTUnwrap(scrubbed["HOME"])).standardizedFileURL.path, expectedHome)
+        XCTAssertNil(scrubbed["CFFIXED_USER_HOME"])
+
+        let waiter = ApproveGateWait.waiterEnvironment(from: ["CFFIXED_USER_HOME": spoof])
+        XCTAssertNotEqual(waiter["HOME"], spoof)
+        XCTAssertEqual(URL(fileURLWithPath: try XCTUnwrap(waiter["HOME"])).standardizedFileURL.path, expectedHome)
+        XCTAssertNil(waiter["CFFIXED_USER_HOME"])
+
+        XCTAssertEqual(
+            GatehouseClient.ctlSocketPath(env: ["CFFIXED_USER_HOME": spoof]),
+            URL(fileURLWithPath: pwDir, isDirectory: true).appendingPathComponent(".gatehouse/run/ctl.sock").path
+        )
     }
 
     // MARK: shipped files

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// What a local probe saw. Built without throwing. Tests construct this
@@ -131,14 +132,40 @@ enum GatehouseClient {
 
     static let fixedSearchPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+    /// Resolves the current UID's home directory from the system user database
+    /// (`getpwuid_r` / `getpwuid`) so environment variables like
+    /// `CFFIXED_USER_HOME` cannot redirect `FileManager.default.homeDirectoryForCurrentUser`.
+    static func trustedHome() -> URL {
+        var pwd = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        let bufSize = max(Int(sysconf(_SC_GETPW_R_SIZE_MAX)), 1024)
+        var buffer = [CChar](repeating: 0, count: bufSize)
+        let rc = buffer.withUnsafeMutableBufferPointer { buf in
+            getpwuid_r(getuid(), &pwd, buf.baseAddress, buf.count, &result)
+        }
+        if rc == 0, let pw = result, let dirPtr = pw.pointee.pw_dir {
+            let path = String(cString: dirPtr)
+            if !path.isEmpty {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        if let pw = getpwuid(getuid()), let dirPtr = pw.pointee.pw_dir {
+            let path = String(cString: dirPtr)
+            if !path.isEmpty {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
     /// Minimal scrubbed environment for spawning `gate` (`status` / `ask`) and
     /// the detached `approve gate-wait` child: only `HOME`, `USER`, `LOGNAME`,
     /// `TMPDIR`, a fixed `PATH`, and explicit `extra` entries. Explicitly
-    /// strips `GATEHOUSE_*` and `DYLD_*` so an untrusted caller cannot spoof
-    /// `ctl.sock` / config roots or inject dynamic libraries.
+    /// strips `GATEHOUSE_*`, `DYLD_*`, and `CFFIXED_USER_HOME` so an untrusted
+    /// caller cannot spoof `ctl.sock` / config roots or inject dynamic libraries.
     static func scrubbedEnvironment(
         from parent: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         extra: [String: String] = [:]
     ) -> [String: String] {
         var out: [String: String] = [
@@ -160,22 +187,26 @@ enum GatehouseClient {
         }
         for (key, value) in extra {
             let upper = key.uppercased()
-            guard !upper.hasPrefix("GATEHOUSE_"), !upper.hasPrefix("DYLD_") else { continue }
+            guard !upper.hasPrefix("GATEHOUSE_"),
+                  !upper.hasPrefix("DYLD_"),
+                  upper != "CFFIXED_USER_HOME" else { continue }
             out[key] = value
         }
         return out.filter { key, _ in
             let upper = key.uppercased()
-            return !upper.hasPrefix("GATEHOUSE_") && !upper.hasPrefix("DYLD_")
+            return !upper.hasPrefix("GATEHOUSE_")
+                && !upper.hasPrefix("DYLD_")
+                && upper != "CFFIXED_USER_HOME"
         }
     }
 
     /// Live probe. Never throws. Does not run during unit tests unless a test
     /// calls it; doctor and `approve request` are the callers. By default
     /// (`allowEnvOverrides == false`), `GATEHOUSE_*` overrides in `env` are
-    /// ignored and paths resolve strictly under `home`.
+    /// ignored and paths resolve strictly under `home` (`trustedHome()`).
     static func observe(
         env: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         allowEnvOverrides: Bool = false,
         isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         runStatus: ((URL, [String: String]) -> (status: Int32, stdout: String)?)? = nil
@@ -222,7 +253,7 @@ enum GatehouseClient {
 
     static func ctlSocketPath(
         env: [String: String] = [:],
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         allowEnvOverrides: Bool = false
     ) -> String {
         let root: URL
@@ -236,7 +267,7 @@ enum GatehouseClient {
 
     static func passkeyURLs(
         env: [String: String] = [:],
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         allowEnvOverrides: Bool = false
     ) -> [URL] {
         var roots: [URL] = []
@@ -254,7 +285,7 @@ enum GatehouseClient {
     /// only when tests explicitly set `allowEnvOverrides: true`).
     static func policyURLs(
         env: [String: String] = [:],
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         allowEnvOverrides: Bool = false
     ) -> [URL] {
         hooksURLs(env: env, home: home, allowEnvOverrides: allowEnvOverrides).map {
@@ -264,7 +295,7 @@ enum GatehouseClient {
 
     static func hooksURLs(
         env: [String: String] = [:],
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         allowEnvOverrides: Bool = false
     ) -> [URL] {
         var roots: [URL] = []
@@ -279,7 +310,7 @@ enum GatehouseClient {
     /// `approve request` is usually the agent, which controls its own PATH
     /// and could otherwise put a `gate` that always exits 0 in front.
     static func gateExecutable(
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
     ) -> URL? {
         let candidates = [
@@ -300,7 +331,7 @@ enum GatehouseClient {
         question: String,
         timeout: TimeInterval,
         env: [String: String] = ProcessInfo.processInfo.environment,
-        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        home: URL = trustedHome(),
         isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         runAsk: ((URL, [String], [String: String], TimeInterval) throws -> ProcessResult)? = nil
     ) -> String? {
