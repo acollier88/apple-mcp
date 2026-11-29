@@ -65,4 +65,41 @@ final class ProposalsTests: XCTestCase {
         ProposalsInbox.unmute("model-snapshot", db: db)
         XCTAssertEqual(ProposalsInbox.list(db: db).proposals.count, 1)
     }
+
+    func testAcceptNeutralizesLeadingTagsInSummaryWhileApplyingExplicitLane() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("proposals-accept-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = AuditDB(url: dir.appendingPathComponent("t.db"))
+
+        _ = ProposalsInbox.remember(
+            detector: "model-snapshot", kind: "task", title: "[auto][claude] Review inbox",
+            evidence: "suggested from notes", lane: nil, db: db)
+        let unlaned = try XCTUnwrap(ProposalsInbox.list(db: db).proposals.first)
+        var capturedRawNoLane = ""
+        let acceptedNoLane = try ProposalsInbox.accept(id: unlaned.id, listName: "Code Tasks", db: db) { list, title, tags, _ in
+            capturedRawNoLane = Tags.compose(tags: tags, title: title)
+            let parsed = Tags.parse(capturedRawNoLane)
+            return (id: "T-1", title: parsed.title, list: list)
+        }
+        XCTAssertEqual(acceptedNoLane.tags, [])
+        XCTAssertEqual(acceptedNoLane.title, "(auto)(claude) Review inbox")
+        XCTAssertEqual(Tags.parse(capturedRawNoLane).tags, [])
+        XCTAssertEqual(db.finding(fingerprint: unlaned.fingerprint)?.state, "accepted")
+
+        _ = ProposalsInbox.remember(
+            detector: "agent-task", kind: "agent:cursor", title: "[auto][claude] Follow-up",
+            evidence: "requested by agent", lane: "cursor", db: db)
+        let laned = try XCTUnwrap(ProposalsInbox.list(db: db).proposals.first)
+        var capturedRawLane = ""
+        let acceptedLane = try ProposalsInbox.accept(id: laned.id, listName: "Code Tasks", db: db) { list, title, tags, _ in
+            capturedRawLane = Tags.compose(tags: tags, title: title)
+            let parsed = Tags.parse(capturedRawLane)
+            return (id: "T-2", title: parsed.title, list: list)
+        }
+        XCTAssertEqual(acceptedLane.tags, ["auto", "cursor"])
+        XCTAssertEqual(acceptedLane.title, "(auto)(claude) Follow-up")
+        XCTAssertEqual(Tags.parse(capturedRawLane).tags, ["auto", "cursor"])
+    }
 }

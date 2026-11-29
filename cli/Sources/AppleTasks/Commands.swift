@@ -205,13 +205,47 @@ struct Add: AsyncParsableCommand {
     @Flag(name: .customLong("no-native-tags"), help: "Skip mirroring tags to native Reminders tags.")
     var noNativeTags = false
 
+    @Flag(name: .customLong("literal-title"), help: "Neutralize leading [tag] prefixes in the title.")
+    var literalTitle = false
+
     @Argument(help: "Task title (without tag prefix).")
     var title: String
 
+    static func shouldLiteralizeTitle(literalFlag: Bool, caller: String?) -> Bool {
+        if literalFlag { return true }
+        guard let caller else { return false }
+        return caller.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mail-rule"
+    }
+
+    /// Neutralizes leading `[tag]` prefixes via `Tags.literal`, also trimming
+    /// leading non-space whitespace (such as tabs or newlines) when doing so
+    /// would otherwise expose `[tag]` prefixes on a later parse/compose pass.
+    static func literalizeTitle(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !Tags.parse(trimmed).tags.isEmpty {
+            return Tags.literal(trimmed)
+        }
+        return Tags.literal(title)
+    }
+
+    static func effectiveTitle(_ title: String, literalFlag: Bool, caller: String?) -> String {
+        shouldLiteralizeTitle(literalFlag: literalFlag, caller: caller) ? literalizeTitle(title) : title
+    }
+
+    func resolvedTitle(caller: String? = CallerGuard.currentCaller) -> String {
+        Self.effectiveTitle(title, literalFlag: literalTitle, caller: caller)
+    }
+
+    func composedTitle(caller: String? = CallerGuard.currentCaller) -> String {
+        Tags.compose(tags: tags, title: resolvedTitle(caller: caller))
+    }
+
     func run() async throws {
+        let caller = CallerGuard.currentCaller
+        let cleanTitle = resolvedTitle(caller: caller)
         let context = DispatchableGuard.Context.live()
-        let composed = Tags.compose(tags: tags, title: title)
-        if let caller = CallerGuard.currentCaller,
+        let composed = Tags.compose(tags: tags, title: cleanTitle)
+        if let caller,
            DispatchableGuard.shouldPropose(caller: caller, title: composed, context: context) {
             for tag in tags { try Tags.validate(tag) }
             emit(DispatchableGuard.propose(caller: caller, list: listName, title: composed,
@@ -220,7 +254,7 @@ struct Add: AsyncParsableCommand {
         }
         let store = Store()
         try await store.requestAccess()
-        let out = try createTask(store: store, listName: listName, title: title, tags: tags,
+        let out = try createTask(store: store, listName: listName, title: cleanTitle, tags: tags,
                                  notes: notes, due: due, priority: priority, url: url,
                                  recurrence: recurrence, mirrorNativeTags: !noNativeTags,
                                  auditCommand: "add")
@@ -296,7 +330,8 @@ struct AddBatch: AsyncParsableCommand {
         let caller = CallerGuard.currentCaller
         for (index, item) in items.enumerated() {
             do {
-                let composed = Tags.compose(tags: item.tags ?? [], title: item.title)
+                let cleanTitle = Add.effectiveTitle(item.title, literalFlag: false, caller: caller)
+                let composed = Tags.compose(tags: item.tags ?? [], title: cleanTitle)
                 if let caller, DispatchableGuard.shouldPropose(caller: caller, title: composed, context: context) {
                     for tag in item.tags ?? [] { try Tags.validate(tag) }
                     proposed.append(DispatchableGuard.propose(
@@ -310,7 +345,7 @@ struct AddBatch: AsyncParsableCommand {
                     }
                     priority = parsed
                 }
-                let out = try createTask(store: store, listName: item.list, title: item.title,
+                let out = try createTask(store: store, listName: item.list, title: cleanTitle,
                                          tags: item.tags ?? [], notes: item.notes, due: item.due,
                                          priority: priority, url: item.url, recurrence: item.recurrence,
                                          mirrorNativeTags: !noNativeTags, auditCommand: "add-batch")

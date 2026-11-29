@@ -66,4 +66,21 @@ final class PromptTemplateTests: XCTestCase {
                                          title: "Fix login", notes: "see logs", claimTag: "dispatched:mac")
         XCTAssertEqual(prompt, "Task id: T\nList: Work\nTitle: Fix login\nNotes: see logs\nTag dispatched:mac")
     }
+
+    func testPrefixGateRunIncludesMailDraftAndKeepsWebFetchInsideSandbox() {
+        XCTAssertTrue(PromptTemplate.writeBackCommands.contains("mail draft"))
+        XCTAssertFalse(PromptTemplate.writeBackCommands.contains("web fetch"))
+
+        let prompt = """
+        apple-tasks mail draft --reply-to "<msg@id>" --body "Draft reply"
+        apple-tasks web fetch "https://example.com"
+        apple-tasks proposals accept 1
+        apple-tasks heal
+        """
+        let gated = PromptTemplate.prefixGateRun(prompt)
+        XCTAssertTrue(gated.contains("gate run --env APPLE_TASKS_CALLER -- apple-tasks mail draft --reply-to"))
+        XCTAssertFalse(gated.contains("gate run --env APPLE_TASKS_CALLER -- apple-tasks web fetch"))
+        XCTAssertFalse(gated.contains("gate run --env APPLE_TASKS_CALLER -- apple-tasks proposals"))
+        XCTAssertFalse(gated.contains("gate run --env APPLE_TASKS_CALLER -- apple-tasks heal"))
+    }
 }

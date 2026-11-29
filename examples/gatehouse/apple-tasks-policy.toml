@@ -4,13 +4,26 @@
 # Tiers match gatehouse: "allow" | "ask" | "ask_strong" | "deny".
 #
 # Write-back subcommands (`update`, `complete`, `notes create`, `notify`,
-# `approve request`, `approve check`) are allowed. args_glob cannot bind the
-# task id from the dispatch request, so `update *` / `complete *` allow ANY
-# task id: a sandboxed agent can edit or complete other reminders. Narrowing
-# that needs gatehouse to template the request's task id into the rule.
+# `approve request`, `approve check`) are allowed, except dangerous write-back
+# flags (`update` `--attach-file`, `--add-tag`, `--title`, `--notes`, and
+# `mail draft --body-file`) which are denied before `allow` / `ask` so
+# write-back stays scoped to `--append-notes`, `--url`, `--remove-tag`, and
+# inline `--body`. args_glob cannot bind the task id from the dispatch request,
+# so `update *` / `complete *` allow ANY task id: a sandboxed agent can edit or
+# complete other reminders. Narrowing that needs gatehouse to template the
+# request's task id into the rule.
+#
+# Caller identity: the host broker or a broker-side wrapper around
+# `apple-tasks` should set `APPLE_TASKS_CALLER=agent:<lane>` unconditionally
+# rather than trusting a sandboxed agent to forward `APPLE_TASKS_CALLER` via
+# `gate run --env` (an agent inside the sandbox can omit `--env` or spoof its
+# own environment).
+#
 # Denied: `secret`, `approve answer`, `dispatch` and every human review /
-# control command (`dispatch-accept`, `-discard`, `-retry`, `-cancel`,
-# `-pause`, `-resume`), and `serve`. Everything else asks.
+# control / admin command (`dispatch-accept`, `-discard`, `-retry`, `-cancel`,
+# `-pause`, `-resume`, `stop`, `proposals`, `heal`, `gmail`, `delete`,
+# `events delete`, `triage`, `doctor`, `uncomplete`), and `serve`. Everything
+# else asks.
 #
 # `approve request` only delegates to gatehouse when it finds the
 # `__approve_strong` ask_strong rule below in the host policy. Without it a
@@ -23,7 +36,7 @@
 default_tier = "ask"
 
 [[rules]]
-name = "deny apple-tasks secret, approve answer, dispatch and review commands, serve"
+name = "deny apple-tasks secret, approve answer, dispatch and human-only commands, serve"
 tier = "deny"
 argv0 = ["apple-tasks"]
 args_glob = [
@@ -39,6 +52,27 @@ args_glob = [
   "dispatch-resume*",
   "stop*",
   "serve*",
+  "proposals*",
+  "heal*",
+  "gmail*",
+  "delete*",
+  "events delete*",
+  "triage*",
+  "doctor*",
+  "uncomplete*",
+]
+
+[[rules]]
+name = "deny dangerous apple-tasks write-back flags"
+tier = "deny"
+argv0 = ["apple-tasks"]
+args_glob = [
+  "update *--attach-file*",
+  "update *--add-tag*",
+  "update *--title*",
+  "update *--notes *",
+  "update *--notes=*",
+  "mail draft *--body-file*",
 ]
 
 [[rules]]
