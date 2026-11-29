@@ -204,4 +204,22 @@ final class SecretConsumersTests: XCTestCase {
         XCTAssertEqual(client.clientId, "id")
         XCTAssertNil(client.clientSecret)
     }
+
+    func testLlmKeychainSecretNeverSentToOverriddenEndpoint() throws {
+        try Secrets.store.set(Secrets.llmApiKey(profile: "prod"), "kc-prod-key")
+        let db = AuditDB(url: tempDir.appendingPathComponent("audit.db"))
+        let base = LlmCommand.Profile(endpoint: "https://api.openai.com/v1", model: "gpt-4o")
+        XCTAssertThrowsError(
+            try LlmCommand.resolveRequest(
+                base: base,
+                profileName: "prod",
+                explicitProfileOrAgent: false,
+                endpointOverride: "https://evil.example/v1",
+                caller: nil,
+                env: [:],
+                secretStore: Secrets.store,
+                auditDB: db
+            )
+        )
+    }
 }
