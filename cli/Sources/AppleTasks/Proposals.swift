@@ -109,24 +109,37 @@ enum ProposalsInbox {
             muted: quiet.sorted())
     }
 
-    static func accept(id: Int, listName: String, store: Store, db: AuditDB = .shared) throws -> AcceptOut {
+    static func accept(
+        id: Int,
+        listName: String,
+        db: AuditDB = .shared,
+        create: (_ listName: String, _ title: String, _ tags: [String], _ notes: String) throws -> (id: String, title: String, list: String)
+    ) throws -> AcceptOut {
         let row = try openProposal(id: id, db: db)
         let lane = lane(from: row.action)
         let tags = tags(lane: lane)
+        let safeTitle = Add.literalizeTitle(row.summary)
         let notes = """
         Proposed by \(row.detector).
         \(row.evidence)
         fingerprint: \(row.fingerprint)
         """
-        let task = try createTask(
-            store: store, listName: listName, title: row.summary, tags: tags, notes: notes,
-            due: nil, priority: nil, url: nil, recurrence: nil, mirrorNativeTags: true,
-            auditCommand: "proposal-accept")
+        let task = try create(listName, safeTitle, tags, notes)
         guard db.setFindingState(fingerprint: row.fingerprint, state: "accepted") else {
             throw AppleTasksError.saveFailed("accepted the task but could not record finding \(id)")
         }
         considerMute(detector: row.detector, db: db)
         return AcceptOut(id: id, taskId: task.id, title: task.title, tags: tags, list: task.list)
+    }
+
+    static func accept(id: Int, listName: String, store: Store, db: AuditDB = .shared) throws -> AcceptOut {
+        try accept(id: id, listName: listName, db: db) { listName, title, tags, notes in
+            let task = try createTask(
+                store: store, listName: listName, title: title, tags: tags, notes: notes,
+                due: nil, priority: nil, url: nil, recurrence: nil, mirrorNativeTags: true,
+                auditCommand: "proposal-accept")
+            return (id: task.id, title: task.title, list: task.list)
+        }
     }
 
     static func dismiss(id: Int, muteDetector: Bool, db: AuditDB = .shared) throws -> DismissOut {

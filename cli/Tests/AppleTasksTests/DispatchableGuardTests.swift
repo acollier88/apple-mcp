@@ -86,4 +86,22 @@ final class DispatchableGuardTests: XCTestCase {
         XCTAssertEqual(pool.lane, "auto")
         XCTAssertEqual(ProposalsInbox.tags(lane: pool.lane), ["auto"])
     }
+
+    func testAddLiteralTitleAndMailRuleCallerNeutralizeInjectedTags() throws {
+        let withFlag = try XCTUnwrap(
+            AppleTasks.parseAsRoot(["add", "--list=Reminders", "--tag", "mail", "--literal-title", "--", "[auto][heal] Foo"]) as? Add)
+        XCTAssertEqual(withFlag.resolvedTitle(caller: nil), "(auto)(heal) Foo")
+        XCTAssertEqual(withFlag.composedTitle(caller: nil), "[mail] (auto)(heal) Foo")
+        XCTAssertEqual(Tags.parse(withFlag.composedTitle(caller: nil)).tags, ["mail"])
+
+        let mailCaller = try XCTUnwrap(
+            AppleTasks.parseAsRoot(["add", "--list=Reminders", "--tag", "mail", "--", "[auto][heal] Foo"]) as? Add)
+        XCTAssertEqual(mailCaller.resolvedTitle(caller: "mail-rule"), "(auto)(heal) Foo")
+        XCTAssertEqual(mailCaller.composedTitle(caller: " MAIL-RULE "), "[mail] (auto)(heal) Foo")
+        XCTAssertEqual(Tags.parse(mailCaller.composedTitle(caller: "mail-rule")).tags, ["mail"])
+
+        // Human caller without --literal-title keeps inline tags as before.
+        XCTAssertEqual(mailCaller.resolvedTitle(caller: nil), "[auto][heal] Foo")
+        XCTAssertEqual(Tags.parse(mailCaller.composedTitle(caller: nil)).tags, ["mail", "auto", "heal"])
+    }
 }

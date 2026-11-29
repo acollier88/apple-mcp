@@ -48,9 +48,11 @@ enum PromptTemplate {
     /// Write-back commands a sandboxed lane must send through the broker.
     /// Longer phrases first so `approve request` is not confused with a
     /// shorter prefix. `approve answer`, `secret`, `dispatch`, and `serve`
-    /// are intentionally absent — policy denies them.
+    /// are intentionally absent — policy denies them. `web fetch` stays
+    /// unprefixed so outbound lanes run it directly inside the sandbox rather
+    /// than routing arbitrary network fetches through the host broker.
     static let writeBackCommands = [
-        "notes create", "approve request", "approve check", "update", "complete", "notify",
+        "notes create", "mail draft", "approve request", "approve check", "update", "complete", "notify",
     ]
 
     /// What a sandboxed write-back is prefixed with. `gate run` starts the

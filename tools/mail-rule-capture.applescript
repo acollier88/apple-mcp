@@ -10,7 +10,8 @@
 -- make mail-rule substitutes @APPLE_TASKS_BIN_DEFAULT@ with the checkout path.
 -- Mail must be running for rules to fire; that's the one caveat vs the
 -- polling mail_scan. All values pass through `quoted form of` — never
--- interpolated raw into the shell.
+-- interpolated raw into the shell — with `--` and `--literal-title` on `add`
+-- so an incoming subject cannot inject CLI flags or leading `[tag]` prefixes.
 --
 -- Raw event/class codes are used instead of Mail terminology («event
 -- emalcpma» = "perform mail action with messages", sndr/subj/meid =
@@ -35,9 +36,9 @@ on captureMessage(theSender, theSubject, theMessageId)
 	set theNotes to "From: " & theSender & linefeed & "Subject: " & theSubject
 	if theMessageId is not "" then set theNotes to theNotes & linefeed & "Message-ID: " & theMessageId
 	do shell script "APPLE_TASKS_CALLER=mail-rule " & quoted form of my appleTasksBin() & ¬
-		" add --list " & quoted form of inboxList & ¬
-		" --tag mail --notes " & quoted form of theNotes & ¬
-		" " & quoted form of theTitle
+		" add --list=" & quoted form of inboxList & ¬
+		" --tag mail --literal-title --notes=" & quoted form of theNotes & ¬
+		" -- " & quoted form of theTitle
 end captureMessage
 
 on «event emalcpma» theMessages given «class pmar»:theRule
