@@ -41,22 +41,52 @@ public final class ServeHTTP: @unchecked Sendable {
     }
 
     public func start() throws {
-        guard let port = NWEndpoint.Port(rawValue: config.port) else {
+        guard config.port != 0, let port = NWEndpoint.Port(rawValue: config.port) else {
             throw BindError.invalidAddress(String(config.port))
         }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         // Port-only listen is IPv6 `*` on Darwin and often misses Tailscale IPv4 (100.x).
-        if let v4 = IPv4Address(config.host) {
-            params.requiredLocalEndpoint = .hostPort(host: .ipv4(v4), port: port)
+        // Never leave requiredLocalEndpoint nil (which binds wildcard `*`).
+        let endpoint: NWEndpoint
+        if BindResolver.isStrictIPv4(config.host), let v4 = IPv4Address(config.host) {
+            endpoint = .hostPort(host: .ipv4(v4), port: port)
+        } else if let v6 = IPv6Address(config.host) {
+            endpoint = .hostPort(host: .ipv6(v6), port: port)
+        } else {
+            throw BindError.invalidAddress(config.host)
         }
+        params.requiredLocalEndpoint = endpoint
+
         let listener = try NWListener(using: params)
+        let displayHost = config.host.contains(":") ? "[\(config.host)]" : config.host
+        let portNum = config.port
+        listener.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed(let err):
+                FileHandle.standardError.write(
+                    Data("apple-tasks-server listener failed on \(displayHost):\(portNum): \(err)\n".utf8)
+                )
+                self?.listener?.cancel()
+            case .waiting(let err):
+                FileHandle.standardError.write(
+                    Data("apple-tasks-server listener waiting on \(displayHost):\(portNum): \(err)\n".utf8)
+                )
+            default:
+                break
+            }
+        }
         listener.newConnectionHandler = { [weak self] connection in
             self?.handle(connection)
         }
         listener.start(queue: .global())
         self.listener = listener
-        FileHandle.standardError.write(Data("apple-tasks-server listening on \(config.host):\(config.port)\n".utf8))
+        FileHandle.standardError.write(Data("apple-tasks-server listening on \(displayHost):\(config.port)\n".utf8))
+    }
+
+    public func stop() {
+        listener?.cancel()
+        listener = nil
     }
 
     public func runForever() throws {

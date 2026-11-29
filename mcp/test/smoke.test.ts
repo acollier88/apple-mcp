@@ -252,6 +252,18 @@ describe("apple-tasks MCP smoke", () => {
     expect("isError" in result && result.isError).toBe(true);
   });
 
+  test("shortcut_run refuses agent-spawned sessions", async () => {
+    for (const caller of ["agent:cursor", "AGENT:claude"]) {
+      const session = await startServer({ APPLE_TASKS_CALLER: caller });
+      const result = await session.client.callTool({
+        name: "shortcut_run",
+        arguments: { name: "Demo Shortcut" },
+      });
+      expect("isError" in result && result.isError).toBe(true);
+      expect(textOf(result)).toContain("shortcut_run is refused for dispatched agent sessions");
+    }
+  });
+
   test("task_create_batch shells out to add-batch", async () => {
     const before = await readFile(argvLog, "utf8");
     await client.callTool({
