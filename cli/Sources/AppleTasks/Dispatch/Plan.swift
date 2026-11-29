@@ -324,7 +324,11 @@ extension Dispatch {
                 prompt += "\nThis task requires a Pull Request. When finished, push your branch to origin with 'git push -u origin HEAD' and open a PR with 'gh pr create' (title + a body describing the change and how you verified). Run these commands to associate it: apple-tasks update \(taskId) --url \"<PR url>\""
             }
             if lowerTags.contains("mail") {
-                prompt += "\nThis task came from an email (From/Subject/Message-ID are in the task notes). Write your outcome as a reply DRAFT the human will review and send — never send mail yourself: apple-tasks mail draft --reply-to \"<Message-ID from the notes>\" --body-file <your report> (or --body \"...\")."
+                if agent.sandbox?.isGatehouse == true {
+                    prompt += "\nThis task came from an email (From/Subject/Message-ID are in the task notes). Write your outcome as a reply DRAFT the human will review and send — never send mail yourself: apple-tasks mail draft --reply-to \"<Message-ID from the notes>\" --body \"<your report>\"."
+                } else {
+                    prompt += "\nThis task came from an email (From/Subject/Message-ID are in the task notes). Write your outcome as a reply DRAFT the human will review and send — never send mail yourself: apple-tasks mail draft --reply-to \"<Message-ID from the notes>\" --body-file <your report> (or --body \"...\")."
+                }
             }
             // [research] (IDEAS #53): one-shot deep-dive on a saved link or
             // topic; findings land in an Apple Note the human reads later.
@@ -500,7 +504,8 @@ extension Dispatch {
             let delivery = Self.resolvePromptDelivery(
                 prompt: prompt, via: promptVia, sandbox: agent.sandbox,
                 workspace: workspace, ledgerId: ledgerId,
-                archivePromptFile: archivePromptFile)
+                archivePromptFile: archivePromptFile,
+                hasRepo: cwd != nil)
             if delivery.via != .argv {
                 finalArgv = Self.renderArgv(
                     template, prompt: prompt, via: delivery.via,
@@ -526,6 +531,7 @@ extension Dispatch {
                                  promptVia: delivery.via,
                                  stdinPrompt: delivery.stdinPrompt,
                                  promptFile: delivery.promptFile,
+                                 workspacePromptFile: delivery.workspacePromptFile,
                                  stampLane: fromAutoPool))
             specsPerAgent[agentTag, default: 0] += 1
         }
@@ -625,16 +631,22 @@ extension Dispatch {
             .joined(separator: " ")
     }
 
+    static let workspacePromptPrefix = ".apple-tasks-prompt-"
+    static let workspacePromptGitExcludeRule = "/.apple-tasks-prompt-*"
+
     struct ResolvedPromptDelivery: Equatable {
         var via: AgentsConfig.PromptVia
         var promptFile: String?
+        var workspacePromptFile: String? = nil
         var stdinPrompt: String?
     }
 
     /// Resolves how the prompt reaches the spawned process. Under `gate sandbox`
     /// the child cannot read `runs/<ledgerId>.prompt`, so `.file` writes an
     /// owner-only `.apple-tasks-prompt-<ledgerId>.txt` inside `workspace` (the
-    /// archive copy in `runs/` stays for inspection/retention), falling back to
+    /// archive copy in `runs/` stays for inspection/retention), registers
+    /// `/.apple-tasks-prompt-*` in the repo's `info/exclude`, and records
+    /// `workspacePromptFile` so `Execute` removes it on exit. Falls back to
     /// `.stdin` when `workspace` is empty or unwritable.
     static func resolvePromptDelivery(
         prompt: String,
@@ -642,7 +654,8 @@ extension Dispatch {
         sandbox: AgentsConfig.Sandbox?,
         workspace: String,
         ledgerId: Int64,
-        archivePromptFile: String?
+        archivePromptFile: String?,
+        hasRepo: Bool? = nil
     ) -> ResolvedPromptDelivery {
         switch via {
         case .argv:
@@ -656,15 +669,51 @@ extension Dispatch {
             guard !workspace.isEmpty else {
                 return ResolvedPromptDelivery(via: .stdin, promptFile: "/dev/stdin", stdinPrompt: prompt)
             }
-            let workspacePromptURL = URL(fileURLWithPath: workspace, isDirectory: true)
-                .appendingPathComponent(".apple-tasks-prompt-\(ledgerId).txt")
+            let workspaceURL = URL(fileURLWithPath: workspace, isDirectory: true)
+            let workspacePromptURL = workspaceURL
+                .appendingPathComponent("\(workspacePromptPrefix)\(ledgerId).txt")
             do {
                 try RunLogs.writePrivate(Data(prompt.utf8), to: workspacePromptURL)
-                return ResolvedPromptDelivery(via: .file, promptFile: workspacePromptURL.path, stdinPrompt: nil)
+                let shouldExclude = hasRepo ?? FileManager.default.fileExists(
+                    atPath: workspaceURL.appendingPathComponent(".git").path)
+                if shouldExclude {
+                    excludeWorkspacePromptsFromGit(workspace: workspace)
+                }
+                return ResolvedPromptDelivery(
+                    via: .file,
+                    promptFile: workspacePromptURL.path,
+                    workspacePromptFile: workspacePromptURL.path,
+                    stdinPrompt: nil)
             } catch {
                 return ResolvedPromptDelivery(via: .stdin, promptFile: "/dev/stdin", stdinPrompt: prompt)
             }
         }
+    }
+
+    /// Adds `/.apple-tasks-prompt-*` to the repository's `info/exclude` (resolved
+    /// via `git rev-parse --git-path info/exclude` so both plain checkouts and
+    /// linked git worktrees share the exclude rule) without touching tracked
+    /// `.gitignore`.
+    static func excludeWorkspacePromptsFromGit(workspace: String) {
+        guard !workspace.isEmpty,
+              let rawPath = gitOutput(["rev-parse", "--git-path", "info/exclude"], repo: workspace),
+              !rawPath.isEmpty else { return }
+        let excludeURL: URL
+        if rawPath.hasPrefix("/") {
+            excludeURL = URL(fileURLWithPath: rawPath)
+        } else {
+            excludeURL = URL(fileURLWithPath: workspace, isDirectory: true)
+                .appendingPathComponent(rawPath).standardizedFileURL
+        }
+        try? FileManager.default.createDirectory(
+            at: excludeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let existing = (try? String(contentsOf: excludeURL, encoding: .utf8)) ?? ""
+        let lines = existing.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
+        guard !lines.contains(workspacePromptGitExcludeRule) else { return }
+        let prefix = (existing.isEmpty || existing.hasSuffix("\n")) ? existing : existing + "\n"
+        try? Data((prefix + workspacePromptGitExcludeRule + "\n").utf8)
+            .write(to: excludeURL, options: .atomic)
     }
 
     /// Environment variable names forwarded into `gate sandbox --env`:

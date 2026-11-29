@@ -98,13 +98,16 @@ final class SecurityGuardsTests: XCTestCase {
         XCTAssertEqual(tier(for: "complete T1"), "allow")
         XCTAssertEqual(tier(for: "notes create --title \"Report\" \"<p>ok</p>\""), "allow")
 
-        // Dangerous update flags hit the higher-precedence deny rule.
+        // Dangerous write-back flags hit the higher-precedence deny rule.
         XCTAssertEqual(tier(for: "update T1 --attach-file /tmp/example.txt"), "deny")
         XCTAssertEqual(tier(for: "update --attach-file=/tmp/example.txt -- T1"), "deny")
         XCTAssertEqual(tier(for: "update T1 --add-tag auto"), "deny")
         XCTAssertEqual(tier(for: "update T1 --title \"[auto] injected\""), "deny")
         XCTAssertEqual(tier(for: "update T1 --notes \"replaced\""), "deny")
         XCTAssertEqual(tier(for: "update T1 --notes=replaced"), "deny")
+        XCTAssertEqual(tier(for: "mail draft --reply-to <id> --body-file /tmp/example.txt"), "deny")
+        XCTAssertEqual(tier(for: "mail draft --body-file=/tmp/example.txt --to a@example.com"), "deny")
+        XCTAssertEqual(tier(for: "mail draft --reply-to <id> --body \"Inline draft\""), "ask")
 
         // Human-only / admin subcommands are denied.
         for blocked in [
@@ -195,7 +198,8 @@ final class SecurityGuardsTests: XCTestCase {
             prompt: prompt, via: .file, sandbox: gatehouse,
             workspace: workspace.path, ledgerId: 42, archivePromptFile: archive.path)
         let expectedPath = workspace.appendingPathComponent(".apple-tasks-prompt-42.txt").path
-        XCTAssertEqual(sandboxed, .init(via: .file, promptFile: expectedPath, stdinPrompt: nil))
+        XCTAssertEqual(sandboxed, .init(
+            via: .file, promptFile: expectedPath, workspacePromptFile: expectedPath, stdinPrompt: nil))
         XCTAssertEqual(try String(contentsOfFile: expectedPath, encoding: .utf8), prompt)
         let perms = (try FileManager.default.attributesOfItem(atPath: expectedPath)[.posixPermissions] as? NSNumber)?.intValue
         XCTAssertEqual(perms.map { $0 & 0o777 }, 0o600)
@@ -204,6 +208,11 @@ final class SecurityGuardsTests: XCTestCase {
             ["codex", "exec", "--prompt-file", "{promptFile}"],
             prompt: prompt, via: sandboxed.via, promptFile: sandboxed.promptFile ?? "")
         XCTAssertEqual(argv, ["codex", "exec", "--prompt-file", expectedPath])
+
+        // Post-exit cleanup removes workspace copy and never touches runs/<id>.prompt.
+        Dispatch.removeWorkspacePromptFile(sandboxed.workspacePromptFile, runsDir: runs)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expectedPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))
 
         // Empty or unwritable workspace falls back cleanly to .stdin.
         let emptyFallback = Dispatch.resolvePromptDelivery(
@@ -216,6 +225,67 @@ final class SecurityGuardsTests: XCTestCase {
             prompt: prompt, via: .file, sandbox: gatehouse,
             workspace: missingWorkspace, ledgerId: 44, archivePromptFile: archive.path)
         XCTAssertEqual(unwritableFallback, .init(via: .stdin, promptFile: "/dev/stdin", stdinPrompt: prompt))
+    }
+
+    func testWorkspacePromptCopyIsExcludedFromGitAndCleanedUpSafely() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sandbox-git-prompt-\(UUID().uuidString)", isDirectory: true)
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        let wt = root.appendingPathComponent("worktrees/43", isDirectory: true)
+        let runs = root.appendingPathComponent("runs", isDirectory: true)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        XCTAssertEqual(Dispatch.runGit(["init", "-q"], repo: repo.path), 0)
+        XCTAssertEqual(Dispatch.runGit(["config", "user.email", "test@example.com"], repo: repo.path), 0)
+        XCTAssertEqual(Dispatch.runGit(["config", "user.name", "Test"], repo: repo.path), 0)
+        let readme = repo.appendingPathComponent("README.md")
+        try Data("hello\n".utf8).write(to: readme)
+        XCTAssertEqual(Dispatch.runGit(["add", "README.md"], repo: repo.path), 0)
+        XCTAssertEqual(Dispatch.runGit(["commit", "-qm", "init"], repo: repo.path), 0)
+        XCTAssertEqual(Dispatch.runGit(["worktree", "add", "-q", "-b", "agent/cursor-43", wt.path], repo: repo.path), 0)
+
+        let archive42 = runs.appendingPathComponent("42.prompt")
+        try RunLogs.writePrivate(Data("prompt 42".utf8), to: archive42)
+        let gatehouse = AgentsConfig.Sandbox(mode: "gatehouse", net: "outbound", preset: nil)
+
+        // Plain repo workspace: git status --porcelain stays clean while prompt file exists.
+        let repoDelivery = Dispatch.resolvePromptDelivery(
+            prompt: "prompt 42", via: .file, sandbox: gatehouse,
+            workspace: repo.path, ledgerId: 42, archivePromptFile: archive42.path, hasRepo: true)
+        XCTAssertNotNil(repoDelivery.workspacePromptFile)
+        XCTAssertEqual(Dispatch.gitOutput(["status", "--porcelain"], repo: repo.path), "")
+
+        // Linked worktree workspace: git add -A will not stage the prompt file, and exclude rule is not duplicated.
+        let wtDelivery = Dispatch.resolvePromptDelivery(
+            prompt: "prompt 43", via: .file, sandbox: gatehouse,
+            workspace: wt.path, ledgerId: 43, archivePromptFile: archive42.path, hasRepo: true)
+        XCTAssertNotNil(wtDelivery.workspacePromptFile)
+        XCTAssertEqual(Dispatch.runGit(["add", "-A"], repo: wt.path), 0)
+        XCTAssertEqual(Dispatch.gitOutput(["status", "--porcelain"], repo: wt.path), "")
+
+        let excludeURL = repo.appendingPathComponent(".git/info/exclude")
+        let excludeText = try String(contentsOf: excludeURL, encoding: .utf8)
+        let ruleCount = excludeText.components(separatedBy: "\n")
+            .filter { $0 == Dispatch.workspacePromptGitExcludeRule }.count
+        XCTAssertEqual(ruleCount, 1)
+
+        // Safety guards: removeWorkspacePromptFile refuses to touch runs/ or non-prompt files.
+        let spoofedInRuns = runs.appendingPathComponent(".apple-tasks-prompt-99.txt")
+        try RunLogs.writePrivate(Data("keep".utf8), to: spoofedInRuns)
+        Dispatch.removeWorkspacePromptFile(archive42.path, runsDir: runs)
+        Dispatch.removeWorkspacePromptFile(spoofedInRuns.path, runsDir: runs)
+        Dispatch.removeWorkspacePromptFile(readme.path, runsDir: runs)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive42.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: spoofedInRuns.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readme.path))
+
+        // Real workspace prompt copies are removed cleanly.
+        Dispatch.removeWorkspacePromptFile(repoDelivery.workspacePromptFile, runsDir: runs)
+        Dispatch.removeWorkspacePromptFile(wtDelivery.workspacePromptFile, runsDir: runs)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repoDelivery.workspacePromptFile!))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: wtDelivery.workspacePromptFile!))
     }
 
     // MARK: - Minimal TOML [[rules]] parser + glob matcher for policy verification

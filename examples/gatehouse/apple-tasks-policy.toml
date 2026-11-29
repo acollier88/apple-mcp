@@ -4,13 +4,14 @@
 # Tiers match gatehouse: "allow" | "ask" | "ask_strong" | "deny".
 #
 # Write-back subcommands (`update`, `complete`, `notes create`, `notify`,
-# `approve request`, `approve check`) are allowed, except dangerous `update`
-# flags (`--attach-file`, `--add-tag`, `--title`, `--notes`) which are denied
-# before the `allow` rule so write-back stays scoped to `--append-notes`,
-# `--url`, and `--remove-tag`. args_glob cannot bind the task id from the
-# dispatch request, so `update *` / `complete *` allow ANY task id: a
-# sandboxed agent can edit or complete other reminders. Narrowing that needs
-# gatehouse to template the request's task id into the rule.
+# `approve request`, `approve check`) are allowed, except dangerous write-back
+# flags (`update` `--attach-file`, `--add-tag`, `--title`, `--notes`, and
+# `mail draft --body-file`) which are denied before `allow` / `ask` so
+# write-back stays scoped to `--append-notes`, `--url`, `--remove-tag`, and
+# inline `--body`. args_glob cannot bind the task id from the dispatch request,
+# so `update *` / `complete *` allow ANY task id: a sandboxed agent can edit or
+# complete other reminders. Narrowing that needs gatehouse to template the
+# request's task id into the rule.
 #
 # Caller identity: the host broker or a broker-side wrapper around
 # `apple-tasks` should set `APPLE_TASKS_CALLER=agent:<lane>` unconditionally
@@ -62,7 +63,7 @@ args_glob = [
 ]
 
 [[rules]]
-name = "deny dangerous apple-tasks update flags"
+name = "deny dangerous apple-tasks write-back flags"
 tier = "deny"
 argv0 = ["apple-tasks"]
 args_glob = [
@@ -71,6 +72,7 @@ args_glob = [
   "update *--title*",
   "update *--notes *",
   "update *--notes=*",
+  "mail draft *--body-file*",
 ]
 
 [[rules]]

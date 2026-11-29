@@ -112,8 +112,11 @@ struct Dispatch: AsyncParsableCommand {
         var promptVia: AgentsConfig.PromptVia = .argv
         /// Set only for `.stdin`: piped to the process after spawn.
         var stdinPrompt: String? = nil
-        /// Set for `.stdin` and `.file`: `runs/<ledgerId>.prompt`.
+        /// Set for `.stdin` and `.file`: `runs/<ledgerId>.prompt` (or workspace copy for sandboxed `.file`).
         var promptFile: String? = nil
+        /// Ephemeral `.apple-tasks-prompt-<ledgerId>.txt` inside `workspace`
+        /// for `gate sandbox` + `promptVia: .file`; removed when the run ends.
+        var workspacePromptFile: String? = nil
         /// Auto-pool chose this lane; stamp it onto the title when the
         /// agent actually starts so retries pin the provider that ran.
         var stampLane: Bool = false

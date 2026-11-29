@@ -60,6 +60,7 @@ extension Dispatch {
         } catch {
             let message = "claim tag save failed: \(error.localizedDescription)"
             Self.passLog("\(message) ledger #\(spec.ledgerId)")
+            Self.removeWorkspacePromptFile(spec.workspacePromptFile)
             _ = AuditDB.shared.finishDispatch(id: spec.ledgerId, status: "aborted", exitCode: -1, summary: message)
             // Planning already created the worktree and its branch; no agent
             // ran, so both are empty. Remove them now rather than leave them.
@@ -82,6 +83,7 @@ extension Dispatch {
     /// concurrently. The pid is written to the ledger right after spawn so
     /// reap/cancel can signal it; Phase C still records the outcome.
     private static func execute(_ spec: RunSpec) async -> RunOutcome {
+        defer { Self.removeWorkspacePromptFile(spec.workspacePromptFile) }
         var argv = spec.argv
         let lane = Self.laneArgv(argv)
         var seat = AgentSeat.from(argv: lane)
@@ -168,6 +170,21 @@ extension Dispatch {
         if let sessionId = filter?.sessionId { seat.sessionId = sessionId }
         let status = result.timedOut ? "timeout" : (result.status == 0 ? "succeeded" : "failed")
         return RunOutcome(spec: spec, status: status, exitCode: result.status, spawnError: nil, seat: seat)
+    }
+
+    /// Removes the temporary `.apple-tasks-prompt-<id>.txt` copy written into
+    /// a `gate sandbox` workspace for `promptVia == .file`. Refuses to delete
+    /// anything inside `runs/` or without `workspacePromptPrefix` so
+    /// `runs/<id>.prompt` is never touched.
+    static func removeWorkspacePromptFile(
+        _ path: String?,
+        runsDir: URL = AppleTasksLayout.resolve().runs
+    ) {
+        guard let path, !path.isEmpty else { return }
+        let url = URL(fileURLWithPath: path)
+        guard url.lastPathComponent.hasPrefix(workspacePromptPrefix) else { return }
+        guard !Retention.isInside(path, directory: runsDir) else { return }
+        try? FileManager.default.removeItem(atPath: path)
     }
 
     /// Run blocking `work` on a fresh thread and resume when it returns.
