@@ -167,8 +167,8 @@ struct EventEntityQuery: EntityStringQuery {
             let end: String?
             let allDay: Bool
         }
-        let json = try CLI.run(["events", "list", "--to",
-                                CalendarDates.dayFormatter.string(from: Date().addingTimeInterval(30 * 86_400))])
+        let toDate = CalendarDates.dayFormatter.string(from: Date().addingTimeInterval(30 * 86_400))
+        let json = try CLI.run(["events", "list"] + CLI.opt("--to", toDate))
         let events = (try? JSONDecoder().decode([Event].self, from: Data(json.utf8))) ?? []
         return events.compactMap { e in
             guard let start = e.start.flatMap(CalendarDates.parse) else { return nil }
@@ -217,19 +217,20 @@ struct CreateEventIntent {
     @Parameter var attendees: [AttendeeEntity]
 
     func perform() async throws -> some IntentResult & ReturnsValue<EventEntity> {
-        var args = ["events", "add", title]
+        var args = ["events", "add"]
         // A date-only --start makes an all-day event CLI-side.
         if isAllDay {
-            args += ["--start", CalendarDates.dayFormatter.string(from: startDate)]
+            args += CLI.opt("--start", CalendarDates.dayFormatter.string(from: startDate))
         } else {
-            args += ["--start", CalendarDates.minuteFormatter.string(from: startDate)]
+            args += CLI.opt("--start", CalendarDates.minuteFormatter.string(from: startDate))
             if let endDate {
-                args += ["--end", CalendarDates.minuteFormatter.string(from: endDate)]
+                args += CLI.opt("--end", CalendarDates.minuteFormatter.string(from: endDate))
             }
         }
-        args += ["--calendar", calendar.title]
-        if case .string(let address) = location { args += ["--location", address] }
-        if let note { args += ["--notes", note] }
+        args += CLI.opt("--calendar", calendar.title)
+        if case .string(let address) = location { args += CLI.opt("--location", address) }
+        if let note { args += CLI.opt("--notes", note) }
+        args += CLI.positionals(title)
         // recurrence/attendees are accepted by the schema but not modeled by
         // the CLI yet -- ignored, like notes ignores isPinned/attachments.
         let json = try CLI.run(args)

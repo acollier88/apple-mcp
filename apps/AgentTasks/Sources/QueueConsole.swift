@@ -289,7 +289,7 @@ struct QueueTab: View {
         workdirs = WorkdirsStore.load()
         do {
             let json = try await Task.detached {
-                try CLI.run(["list", "--tag", "auto", "--status", "open"], timeout: 45)
+                try CLI.run(["list"] + CLI.opt("--tag", "auto") + CLI.opt("--status", "open"), timeout: 45)
             }.value
             let decoded = try JSONDecoder().decode([QueueTask].self, from: Data(json.utf8))
             await MainActor.run {
@@ -320,16 +320,17 @@ struct QueueTab: View {
             let entry = try WorkdirsStore.upsert(tag: preferred, path: url.path)
             if !task.tags.contains(where: { $0.caseInsensitiveCompare(entry.tag) == .orderedSame }) {
                 _ = try await Task.detached {
-                    try CLI.run(["update", key, "--add-tag", entry.tag], timeout: 30)
+                    try CLI.run(["update"] + CLI.opt("--add-tag", entry.tag) + CLI.positionals(key), timeout: 30)
                 }.value
             }
             // Clear failed so a retry can pick it up once the workdir exists.
             if task.isFailed {
-                var args = ["update", key, "--add-tag", "auto"]
+                var args = ["update"] + CLI.opt("--add-tag", "auto")
                 for tag in task.tags where tag.lowercased() == "failed"
                     || tag.lowercased().hasPrefix("failed:") {
-                    args += ["--remove-tag", tag]
+                    args += CLI.opt("--remove-tag", tag)
                 }
+                args += CLI.positionals(key)
                 _ = try? await Task.detached {
                     try CLI.run(args, timeout: 30)
                 }.value
@@ -352,7 +353,7 @@ struct QueueTab: View {
         caption = "Completing…"
         do {
             _ = try await Task.detached {
-                try CLI.run(["complete", key], timeout: 30)
+                try CLI.run(["complete"] + CLI.positionals(key), timeout: 30)
             }.value
             await MainActor.run {
                 self.tasks.removeAll { $0.stableId == key }
@@ -389,16 +390,17 @@ struct QueueTab: View {
         caption = "Marking failed…"
         do {
             _ = try await Task.detached {
-                var args = ["update", key, "--add-tag", "failed"]
+                var args = ["update"] + CLI.opt("--add-tag", "failed")
                 for tag in task.tags where tag.lowercased() == "dispatched"
                     || tag.lowercased().hasPrefix("dispatched:") {
-                    args += ["--remove-tag", tag]
+                    args += CLI.opt("--remove-tag", tag)
                 }
                 // Drop auto so dispatch won't keep picking it up until someone re-tags.
                 if task.tags.contains(where: { $0.lowercased() == "auto" }) {
-                    args += ["--remove-tag", "auto"]
+                    args += CLI.opt("--remove-tag", "auto")
                 }
-                args += ["--append-notes", "[ops] marked failed from AgentTasks"]
+                args += CLI.opt("--append-notes", "[ops] marked failed from AgentTasks")
+                args += CLI.positionals(key)
                 return try CLI.run(args, timeout: 30)
             }.value
             await MainActor.run {
@@ -1010,17 +1012,17 @@ struct AddTaskSheet: View {
             }
             let addJSON = try await Task.detached {
                 [listName, agent, notes, priority, includeAuto, repoTag, trimmed, due, recurrence] in
-                var args = ["add", "--list", listName]
-                if agent.lowercased() != "auto" { args += ["--tag", agent] }
-                if !repoTag.isEmpty { args += ["--tag", repoTag] }
-                if includeAuto { args += ["--tag", "auto"] }
+                var args = ["add"] + CLI.opt("--list", listName)
+                if agent.lowercased() != "auto" { args += CLI.opt("--tag", agent) }
+                if !repoTag.isEmpty { args += CLI.opt("--tag", repoTag) }
+                if includeAuto { args += CLI.opt("--tag", "auto") }
                 if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    args += ["--notes", notes]
+                    args += CLI.opt("--notes", notes)
                 }
-                if priority != "none" { args += ["--priority", priority] }
-                if let due { args += ["--due", due] }
-                if let recurrence { args += ["--recurrence", recurrence] }
-                args.append(trimmed)
+                if priority != "none" { args += CLI.opt("--priority", priority) }
+                if let due { args += CLI.opt("--due", due) }
+                if let recurrence { args += CLI.opt("--recurrence", recurrence) }
+                args += CLI.positionals(trimmed)
                 return try CLI.run(args, timeout: 30)
             }.value
             let added = try JSONDecoder().decode(AddOut.self, from: Data(addJSON.utf8))
@@ -1029,7 +1031,7 @@ struct AddTaskSheet: View {
             if added.nativeTags != true {
                 let key = added.externalId ?? added.id
                 _ = try? await Task.detached {
-                    try CLI.run(["remirror-tags", "--id", key], timeout: 45)
+                    try CLI.run(["remirror-tags"] + CLI.opt("--id", key), timeout: 45)
                 }.value
             }
             await MainActor.run {

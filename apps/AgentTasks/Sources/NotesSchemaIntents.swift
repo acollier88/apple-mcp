@@ -103,7 +103,7 @@ struct NoteEntityQuery: EntityStringQuery {
         }
         let sinceDate = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
         let fmt = DateFormatter(); fmt.locale = Locale(identifier: "en_US_POSIX"); fmt.dateFormat = "yyyy-MM-dd"
-        let json = try CLI.run(["notes", "scan", "--since", fmt.string(from: sinceDate)])
+        let json = try CLI.run(["notes", "scan"] + CLI.opt("--since", fmt.string(from: sinceDate)))
         let notes = (try? JSONDecoder().decode([Note].self, from: Data(json.utf8))) ?? []
         let iso = ISO8601DateFormatter()
         return notes.prefix(20).map { n in
@@ -128,9 +128,9 @@ struct CreateNoteIntent {
         let bodyText = content.map { String($0.characters) } ?? ""
         // notes create wants HTML; a plain-text Siri dictation is safe as
         // literal text (no markup to escape beyond what HTML.escape does CLI-side).
-        var args = ["notes", "create", "--title", title]
-        if let folder { args += ["--folder", folder.name] }
-        args.append(bodyText)
+        var args = ["notes", "create"] + CLI.opt("--title", title)
+        if let folder { args += CLI.opt("--folder", folder.name) }
+        args += CLI.positionals(bodyText)
         let json = try CLI.run(args)
 
         struct Created: Decodable { let id: String; let name: String }

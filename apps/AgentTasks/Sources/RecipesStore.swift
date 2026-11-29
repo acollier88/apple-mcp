@@ -9,8 +9,14 @@ import UniformTypeIdentifiers
 /// directory on first load (missing ids only — never overwrite user edits).
 enum RecipesStore {
     static var directory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/apple-tasks/recipes")
+        PrivateConfigIO.configDirectory()
+            .appendingPathComponent("recipes", isDirectory: true)
+    }
+
+    private static func ensureDirectories() throws {
+        let configRoot = PrivateConfigIO.configDirectory()
+        try PrivateConfigIO.ensurePrivateDirectory(configRoot)
+        try PrivateConfigIO.ensurePrivateDirectory(directory)
     }
 
     struct Recipe: Codable, Identifiable, Hashable {
@@ -46,9 +52,13 @@ enum RecipesStore {
     /// Ensure config dir exists, seed bundled recipes that are missing, return all.
     @discardableResult
     static func load(seedingBundled: Bool = true) -> [Recipe] {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if seedingBundled {
-            seedBundledIfNeeded()
+        do {
+            try ensureDirectories()
+            if seedingBundled {
+                seedBundledIfNeeded()
+            }
+        } catch {
+            // Passive load degrades gracefully; save() surfaces write errors.
         }
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -74,9 +84,10 @@ enum RecipesStore {
         )
         for url in bundledRecipeURLs() {
             let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-            guard !existing.contains(stem) else { continue }
+            guard !existing.contains(stem),
+                  let data = try? Data(contentsOf: url) else { continue }
             let dest = directory.appendingPathComponent(url.lastPathComponent)
-            try? FileManager.default.copyItem(at: url, to: dest)
+            try? PrivateConfigIO.writePrivateFile(data, to: dest, overwrite: false)
         }
     }
 
@@ -104,7 +115,7 @@ enum RecipesStore {
     // MARK: - Persist
 
     static func save(_ recipe: Recipe) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensureDirectories()
         var cleaned = recipe
         cleaned.id = sanitizeId(recipe.id.isEmpty ? recipe.name : recipe.id)
         guard !cleaned.id.isEmpty else {
@@ -115,7 +126,7 @@ enum RecipesStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(cleaned)
         let url = directory.appendingPathComponent("\(cleaned.id).json")
-        try data.write(to: url, options: .atomic)
+        try PrivateConfigIO.writePrivateFile(data, to: url)
     }
 
     static func sanitizeId(_ raw: String) -> String {
@@ -164,7 +175,7 @@ enum RecipesStore {
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try encoder.encode(recipe).write(to: url, options: .atomic)
+            try PrivateConfigIO.writePrivateFile(encoder.encode(recipe), to: url)
         } catch {
             NSAlert(error: error).runModal()
         }
