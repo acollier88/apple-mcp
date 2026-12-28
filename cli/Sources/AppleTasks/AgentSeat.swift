@@ -37,7 +37,7 @@ enum AgentSeat {
         case "claude":
             return Info(provider: "anthropic", model: option(argv, "--model") ?? "default")
         case "copilot":
-            return Info(provider: "copilot", model: option(argv, "--model") ?? "auto")
+            return Info(provider: "copilot", model: option(argv, "--model") ?? "default")
         case "agy", "antigravity":
             return Info(provider: "antigravity", model: option(argv, "--model") ?? "default")
         case "apple-tasks":
