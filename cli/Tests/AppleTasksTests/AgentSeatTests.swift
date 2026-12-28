@@ -22,5 +22,10 @@ final class AgentSeatTests: XCTestCase {
         let antigravity = AgentSeat.from(argv: ["antigravity", "--model=opus"])
         XCTAssertEqual(antigravity.provider, "antigravity")
         XCTAssertEqual(antigravity.model, "opus")
+
+        XCTAssertEqual(AgentSeat.from(argv: ["copilot"]).model, "auto")
+        let copilot = AgentSeat.from(argv: ["/usr/local/bin/copilot", "--model=example"])
+        XCTAssertEqual(copilot.provider, "copilot")
+        XCTAssertEqual(copilot.model, "example")
     }
 }

@@ -35,6 +35,26 @@
         "ANTHROPIC_API_KEY"
       ]
     },
+    "copilot": {
+      "description": "GitHub Copilot CLI coding agent for repo work in a git worktree",
+      "command": [
+        "copilot",
+        "--allow-all-tools",
+        "--trust-folder"
+      ],
+      "promptVia": "stdin",
+      "worktree": true,
+      "timeoutMinutes": 60,
+      "maxConcurrent": 1,
+      "env": {
+        "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1"
+      },
+      "envPassthrough": [
+        "COPILOT_GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_TOKEN"
+      ]
+    },
     "antigravity": {
       "description": "Sandboxed coding agent for small, well-scoped repo tasks",
       "command": [
@@ -156,7 +176,8 @@
       "hermes",
       "cursor",
       "claude",
-      "antigravity"
+      "antigravity",
+      "copilot"
     ]
   },
   "autoBudget": "skipRed",

@@ -140,6 +140,13 @@ enum LanePreflight {
             : .unreachable("ollama-launch not accepting connections on 127.0.0.1:11434")
     }
 
+    static func interpretCopilotVersion(timedOut: Bool, exitCode: Int32) -> AuthKind {
+        if timedOut { return .unreachable("copilot version check timed out") }
+        if exitCode == 127 { return .unreachable("copilot not found on PATH") }
+        if exitCode != 0 { return .unreachable("copilot version check failed") }
+        return .ready
+    }
+
     /// `blocked_config` / missing provider credentials are per job and need a
     /// person. They are not a heal.
     static func cronBlocked(_ jobs: [CronJob]) -> [Classified] {
@@ -282,6 +289,9 @@ enum LaneProbe {
             let probe = runStatus(binary: "claude", arguments: ["auth", "status", "--text"])
             return LanePreflight.interpretClaudeAuth(
                 hasAPIKey: false, timedOut: probe.timedOut, exitCode: probe.exit, output: probe.output)
+        case "copilot":
+            let probe = runStatus(binary: argv[0], arguments: ["--version"])
+            return LanePreflight.interpretCopilotVersion(timedOut: probe.timedOut, exitCode: probe.exit)
         case "hermes":
             if provider == "ollama-launch" {
                 return LanePreflight.interpretOllama(reachable: await ollamaUp())

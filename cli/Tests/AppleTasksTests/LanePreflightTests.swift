@@ -86,6 +86,16 @@ final class LanePreflightTests: XCTestCase {
             .needsHuman(command: "claude auth login"))
     }
 
+    func testCopilotVersionPreflight() {
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: false, exitCode: 0), .ready)
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: false, exitCode: 127),
+                       .unreachable("copilot not found on PATH"))
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: true, exitCode: 0),
+                       .unreachable("copilot version check timed out"))
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: false, exitCode: 1),
+                       .unreachable("copilot version check failed"))
+    }
+
     func testCronCredentialIsNeedsHumanPerJob() {
         let issues = LanePreflight.cronBlocked([
             .init(name: "morning brief", status: "blocked_config", error: "provider credential missing"),

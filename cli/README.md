@@ -347,7 +347,7 @@ notification, not code. Dedupe is enforced by both the dispatch ledger
 and the `[dispatched]`/`[failed]` tags. Always test routing with
 `apple-tasks dispatch --dry-run` first.
 
-Starter config (includes **cursor**, **hermes**, **doctor**, **heal**, claude, antigravity, triage):
+Starter config (includes **cursor**, **hermes**, **doctor**, **heal**, claude, copilot, antigravity, triage):
 [`examples/agents.json`](../examples/agents.json).
 
 ### Supported agent CLIs
@@ -361,12 +361,23 @@ Any argv template works; these are the lanes the example config ships:
 | `doctor` | `agent` (same CLI as cursor) | Home Doctor: probe independent Hermes vs HA healthchecks, then MCP `doctor(enqueue_heals: true)` to create specialist `[heal]` tasks. Does not call `dispatch_run`. `worktree: true`, 15 min. Tag `[doctor][apple-mcp][auto]`. Recurrence is daily — EventKit has no hourly FREQ. |
 | `heal` | `agent` (same CLI as cursor) | Host-ops healer (`worktree: false`): Home Assistant compose in `~/Documents/home-lab`, failed dispatches. Named `[heal]` pins this lane; never in the auto pool. Never toggle HA entities. |
 | `claude` | `claude` | `-p --permission-mode acceptEdits` |
+| `copilot` | [`copilot`](https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli) | Piped prompt, `--allow-all-tools --trust-folder`, isolated worktree. Install and authenticate (`copilot login`) first; tag a task `[auto][copilot][repo-tag]`. |
 | `antigravity` | `agy` | sandbox + skip-permissions |
 | `triage` | `agy` / `"local"` | cheap classifier, or on-device via `triage.agent: "local"` |
 | `jev` | TypeSafe Jev (cloud) | reserved seat like `local`; `triage --agent jev` or `"triage": {"agent": "jev"}`; typed questions with calibrated confidence; `applyConfidence`/`reviewConfidence` gating; needs `TYPESAFE_API_KEY`; never in the auto pool |
 | *(BYOM)* | — | `"llm": { … }` OpenAI-compatible profile (no tools) |
 
 Prefer apple-tasks `"worktree": true` over Cursor's own `-w` so ledger/GC stay authoritative.
+
+The Copilot example allows tools without interactive approval and trusts the
+worktree's configuration; it is not a sandbox. Path and URL approvals and
+organization policy still apply. The lane disables login-shell environment
+loading to preserve the dispatcher's environment filtering. Its preflight
+checks the executable, not login status: an expired login can still fail a run.
+Existing installations must add the `copilot` lane from `examples/agents.json`
+to their own `agents.json` (and to `modelPrefs.auto` if desired); installation
+does not overwrite an existing config. Run `apple-tasks dispatch --dry-run`
+before dispatching.
 
 ### Always-on dispatch (launchd)
 
@@ -470,7 +481,7 @@ Hardening features (all verified end-to-end; see [docs/dispatcher-v2.md](../docs
 the design):
 
 - **Auto pool** (`modelPrefs.auto`, default hermes → cursor → claude →
-  antigravity) — `[auto]` with no provider tag walks available workers.
+  antigravity → copilot) — `[auto]` with no provider tag walks available workers.
   Named lane tags still pin. Repo-tagged tasks prefer `worktree: true`
   lanes. Exhausted pool stays queued, never `[failed]`.
 - **Budget bandwidth** (`autoBudget`: `"skipRed"` default, `"skipYellow"`,
@@ -559,7 +570,7 @@ the design):
   substitutes `{promptFile}`. Every mode keeps that `.prompt` copy (`600`)
   next to the run log (best-effort for `argv`). The ledger's `command`
   column and the run-log header store the argv with the prompt replaced by
-  `<prompt omitted>`. The example config uses `stdin` only for `claude`;
+  `<prompt omitted>`. The example config uses `stdin` for `claude` and `copilot`;
   the `agent` (Cursor), `agy` and `hermes` lanes stay on `argv` because
   this repo has no confirmation that those CLIs read a prompt from stdin.
 - **Agent environment** (`"envMode"` per agent, or top-level as the default
@@ -586,8 +597,9 @@ the design):
   and the **names** it dropped (`# env: scrubSecrets (dropped 2: …)`).
   [`examples/agents.json`](../examples/agents.json) sets top-level
   `"envMode": "scrubSecrets"` and passes `CURSOR_API_KEY` to the `agent`
-  lanes (cursor, doctor, heal) and `ANTHROPIC_API_KEY` to `claude` — the
-  names `run-with-env.sh` and this README cite. The `agy` (antigravity,
+  lanes (cursor, doctor, heal), `ANTHROPIC_API_KEY` to `claude`, and
+  `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` to `copilot`.
+  The `agy` (antigravity,
   triage) and `hermes` lanes carry an empty `"envPassthrough": []`: this
   repo has no evidence they need a dispatcher env variable (Hermes reads
   its own `~/.hermes/.env`). If one of them authenticates through an env

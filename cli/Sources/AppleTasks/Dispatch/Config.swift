@@ -306,7 +306,7 @@ struct AgentsConfig: Codable {
     static let autoPoolExcluded: Set<String> = ["triage", "local", "jev", "doctor", "heal"]
 
     /// Default walk when `modelPrefs.auto` is absent: local House first, then premium.
-    static let autoPoolDefaultOrder = ["hermes", "cursor", "claude", "antigravity"]
+    static let autoPoolDefaultOrder = ["hermes", "cursor", "claude", "antigravity", "copilot"]
 
     /// Worker lanes that `[auto]` with no provider tag may take, in preference order.
     /// `preferWorktree` puts `worktree: true` lanes first so a repo-tagged task

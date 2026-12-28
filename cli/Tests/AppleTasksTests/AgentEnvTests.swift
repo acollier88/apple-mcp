@@ -102,6 +102,12 @@ final class AgentEnvTests: XCTestCase {
         XCTAssertEqual(config.envMode, .scrubSecrets)
         XCTAssertEqual(config.agents["cursor"]?.envPassthrough, ["CURSOR_API_KEY"])
         XCTAssertEqual(config.agents["claude"]?.envPassthrough, ["ANTHROPIC_API_KEY"])
+        let copilot = try XCTUnwrap(config.agents["copilot"])
+        XCTAssertEqual(copilot.promptVia, .stdin)
+        XCTAssertEqual(copilot.worktree, true)
+        XCTAssertEqual(copilot.env?["COPILOT_DISABLE_LOGIN_SHELL_ENV"], "1")
+        XCTAssertEqual(copilot.envPassthrough, ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"])
+        XCTAssertTrue(config.autoPool().contains("copilot"))
         for (tag, lane) in config.agents {
             if let template = lane.promptTemplate {
                 XCTAssertTrue(template.contains(PromptTemplate.begin("TASK NOTES")), tag)

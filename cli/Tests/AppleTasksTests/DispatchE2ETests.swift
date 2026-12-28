@@ -154,6 +154,64 @@ final class DispatchE2ETests: XCTestCase {
 
     func tags(_ reminder: EKReminder) -> [String] { Tags.parse(reminder.title ?? "").tags }
 
+    func testCopilotLaneDispatchesPipedPromptInWorktree() async throws {
+        let binary = root.appendingPathComponent("copilot")
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "copilot test"; exit 0; fi
+        printf '%s\\n' "$@" > "$FAKE_ARGS"
+        pwd > "$FAKE_CWD"
+        cat > "$FAKE_PROMPT"
+        """
+        try script.write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        let repo = root.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        XCTAssertEqual(Dispatch.runGit(["init", "-q"], repo: repo.path), 0)
+        XCTAssertEqual(Dispatch.runGit(
+            ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "commit", "--allow-empty", "-qm", "initial"], repo: repo.path), 0)
+        let args = root.appendingPathComponent("args")
+        let cwd = root.appendingPathComponent("cwd")
+        let prompt = root.appendingPathComponent("prompt")
+        let exampleURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("examples/agents.json")
+        let example = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: exampleURL)) as? [String: Any])
+        let agents = try XCTUnwrap(example["agents"] as? [String: Any])
+        var lane = try XCTUnwrap(agents["copilot"] as? [String: Any])
+        var command = try XCTUnwrap(lane["command"] as? [String])
+        command[0] = binary.path
+        lane["command"] = command
+        lane["env"] = ["FAKE_ARGS": args.path, "FAKE_CWD": cwd.path, "FAKE_PROMPT": prompt.path]
+        let config: [String: Any] = [
+            "agents": ["copilot": lane], "workdirs": ["repo": repo.path],
+            "requireAutoTag": true, "notifyOn": "none", "autoBudget": "off",
+        ]
+        try JSONSerialization.data(withJSONObject: config).write(to: AgentsConfig.url)
+        store.add("[auto][copilot][repo] Build a feature")
+        try await pass()
+
+        let row = try XCTUnwrap(rows().first)
+        XCTAssertEqual(row.agent, "copilot")
+        XCTAssertEqual(row.status, "succeeded")
+        let worktree = try XCTUnwrap(row.worktree)
+        let actualCwd = try String(contentsOf: cwd, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(URL(fileURLWithPath: actualCwd).resolvingSymlinksInPath(),
+                       URL(fileURLWithPath: worktree).resolvingSymlinksInPath())
+        XCTAssertTrue(try String(contentsOf: args, encoding: .utf8).contains("--allow-all-tools"))
+        XCTAssertFalse(try String(contentsOf: args, encoding: .utf8).contains("Build a feature"))
+        XCTAssertTrue(try String(contentsOf: prompt, encoding: .utf8).contains("Build a feature"))
+
+        let automatic = store.add("[auto][repo] An automatic task")
+        try await pass()
+        XCTAssertEqual(rows().first { $0.taskId == store.id(automatic) }?.agent, "copilot")
+        XCTAssertTrue(try String(contentsOf: prompt, encoding: .utf8).contains("An automatic task"))
+    }
+
     func testCompletedRunIsVerified() async throws {
         try configure(mode: "complete")
         let task = store.add("[auto][fake] Write the report")
