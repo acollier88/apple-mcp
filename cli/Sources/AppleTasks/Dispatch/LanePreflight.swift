@@ -251,7 +251,7 @@ final class LaneReadiness: @unchecked Sendable {
     func authKind(_ tag: String) async -> LanePreflight.AuthKind? {
         if let cached = auth[tag] { return cached }
         guard let agent = config.agents[tag] else { return nil }
-        let kind = await LaneProbe.authKind(tag: tag, agent: agent, env: env)
+        let kind = await LaneProbe.authKind(tag: tag, agent: agent, env: env, config: config)
         auth[tag] = kind
         return kind
     }
@@ -263,7 +263,7 @@ enum LaneProbe {
     static func snapshot(config: AgentsConfig, env: [String: String]) async -> LanePreflight.Pass {
         var auth: [String: LanePreflight.AuthKind] = [:]
         for (tag, agent) in config.agents {
-            auth[tag] = await authKind(tag: tag, agent: agent, env: env)
+            auth[tag] = await authKind(tag: tag, agent: agent, env: env, config: config)
         }
         return LanePreflight.Pass(
             uptime: ProcessInfo.processInfo.systemUptime,
@@ -272,25 +272,46 @@ enum LaneProbe {
         )
     }
 
-    static func authKind(tag: String, agent: AgentsConfig.Agent, env: [String: String]) async -> LanePreflight.AuthKind {
+    /// Same environment `Execute` builds for the lane: mode filter, overlay,
+    /// then the dispatcher PATH rewrite. Preflight must resolve binaries here
+    /// so a lane-only PATH is visible before the claim.
+    static func effectiveEnvironment(
+        agent: AgentsConfig.Agent,
+        config: AgentsConfig,
+        parent: [String: String]
+    ) -> [String: String] {
+        AgentEnv.build(
+            parent: parent,
+            policy: .resolve(lane: agent, config: config),
+            searchPath: { Dispatch.agentSearchPath(existing: $0) }
+        )
+    }
+
+    static func authKind(
+        tag: String,
+        agent: AgentsConfig.Agent,
+        env: [String: String],
+        config: AgentsConfig
+    ) async -> LanePreflight.AuthKind {
         let argv = agent.commandTemplate(tag: tag) ?? []
         let bin = URL(fileURLWithPath: argv.first ?? "").lastPathComponent.lowercased()
         let provider = AgentSeat.option(argv, "--provider")?.lowercased()
+        let probeEnv = effectiveEnvironment(agent: agent, config: config, parent: env)
         switch bin {
         case "agent", "cursor-agent":
-            let hasKey = !(env["CURSOR_API_KEY"] ?? "").isEmpty
+            let hasKey = !(probeEnv["CURSOR_API_KEY"] ?? "").isEmpty
             if hasKey { return .ready }
-            let probe = runStatus(binary: "agent", arguments: ["status", "--format", "json"])
+            let probe = runStatus(binary: "agent", arguments: ["status", "--format", "json"], environment: probeEnv)
             return LanePreflight.interpretAgentStatus(
                 hasAPIKey: false, timedOut: probe.timedOut, exitCode: probe.exit, output: probe.output)
         case "claude":
-            let hasKey = !(env["ANTHROPIC_API_KEY"] ?? "").isEmpty
+            let hasKey = !(probeEnv["ANTHROPIC_API_KEY"] ?? "").isEmpty
             if hasKey { return .ready }
-            let probe = runStatus(binary: "claude", arguments: ["auth", "status", "--text"])
+            let probe = runStatus(binary: "claude", arguments: ["auth", "status", "--text"], environment: probeEnv)
             return LanePreflight.interpretClaudeAuth(
                 hasAPIKey: false, timedOut: probe.timedOut, exitCode: probe.exit, output: probe.output)
         case "copilot":
-            let probe = runStatus(binary: argv[0], arguments: ["--version"])
+            let probe = runStatus(binary: argv[0], arguments: ["--version"], environment: probeEnv)
             return LanePreflight.interpretCopilotVersion(timedOut: probe.timedOut, exitCode: probe.exit)
         case "hermes":
             if provider == "ollama-launch" {
@@ -330,13 +351,13 @@ enum LaneProbe {
 
     /// Runs a status command. Output is for classification only and must not
     /// be logged: `agent status` includes the account email.
-    private static func runStatus(binary: String, arguments: [String]) -> StatusProbe {
+    private static func runStatus(
+        binary: String,
+        arguments: [String],
+        environment: [String: String]
+    ) -> StatusProbe {
         let url = URL(fileURLWithPath: "/usr/bin/env")
-        // Same PATH rewrite dispatch gives the agents, so a GUI or MCP
-        // caller without ~/.local/bin on PATH probes the same binary.
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = Dispatch.agentSearchPath(existing: env["PATH"])
-        guard let run = try? ProcessRunner.run(url, [binary] + arguments, environment: env, timeout: 8) else {
+        guard let run = try? ProcessRunner.run(url, [binary] + arguments, environment: environment, timeout: 8) else {
             return StatusProbe(timedOut: false, exit: 127, output: "")
         }
         let output = run.stdoutString + "\n" + run.stderrString

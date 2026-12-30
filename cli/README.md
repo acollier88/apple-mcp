@@ -371,9 +371,15 @@ Prefer apple-tasks `"worktree": true` over Cursor's own `-w` so ledger/GC stay a
 
 The Copilot example allows tools without interactive approval and trusts the
 worktree's configuration; it is not a sandbox. Path and URL approvals and
-organization policy still apply. The lane disables login-shell environment
-loading to preserve the dispatcher's environment filtering. Its preflight
-checks the executable, not login status: an expired login can still fail a run.
+organization policy still apply. The lane sets
+`COPILOT_DISABLE_LOGIN_SHELL_ENV=1`, which Copilot CLI documents in
+`copilot help environment`, so agent shell commands keep the dispatcher's
+filtered environment. Copilot's `--no-bash-env` flag controls `BASH_ENV`
+support, which defaults to off and is saved to user settings when passed.
+Preflight resolves `copilot` with the lane's environment, including a lane
+`PATH` overlay. Preflight checks the executable; login status is unchecked,
+so an expired login can still fail a run.
+
 Existing installations must add the `copilot` lane from `examples/agents.json`
 to their own `agents.json` (and to `modelPrefs.auto` if desired); installation
 does not overwrite an existing config. Run `apple-tasks dispatch --dry-run`

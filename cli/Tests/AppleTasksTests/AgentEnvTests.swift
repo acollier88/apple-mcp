@@ -106,6 +106,7 @@ final class AgentEnvTests: XCTestCase {
         XCTAssertEqual(copilot.promptVia, .stdin)
         XCTAssertEqual(copilot.worktree, true)
         XCTAssertEqual(copilot.env?["COPILOT_DISABLE_LOGIN_SHELL_ENV"], "1")
+        XCTAssertFalse(copilot.command?.contains("--no-bash-env") ?? true)
         XCTAssertEqual(copilot.envPassthrough, ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"])
         XCTAssertTrue(config.autoPool().contains("copilot"))
         for (tag, lane) in config.agents {
