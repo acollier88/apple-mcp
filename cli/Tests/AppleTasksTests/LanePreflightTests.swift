@@ -86,6 +86,62 @@ final class LanePreflightTests: XCTestCase {
             .needsHuman(command: "claude auth login"))
     }
 
+    func testCopilotVersionPreflight() {
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: false, exitCode: 0), .ready)
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: false, exitCode: 127),
+                       .unreachable("copilot not found on PATH"))
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: true, exitCode: 0),
+                       .unreachable("copilot version check timed out"))
+        XCTAssertEqual(LanePreflight.interpretCopilotVersion(timedOut: false, exitCode: 1),
+                       .unreachable("copilot version check failed"))
+    }
+
+    func testCopilotPreflightHonorsLanePath() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("copilot-preflight-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let binary = dir.appendingPathComponent("copilot")
+        try """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "copilot lane-path"; exit 0; fi
+        exit 1
+        """.write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+
+        // Dispatcher PATH must not already resolve a real `copilot`, or the
+        // overlay cannot be distinguished from the default search path.
+        let dispatcherEnv = ["PATH": "/usr/bin:/bin"]
+        let rewritten = Dispatch.agentSearchPath(existing: dispatcherEnv["PATH"])
+        if Self.executable(named: "copilot", on: rewritten) {
+            throw XCTSkip("copilot is already on the dispatcher search path")
+        }
+
+        let missingJSON = #"{"agents":{"copilot":{"command":["copilot"]}}}"#
+        let missingConfig = try JSONDecoder().decode(AgentsConfig.self, from: Data(missingJSON.utf8))
+        let missingAgent = try XCTUnwrap(missingConfig.agents["copilot"])
+        let missing = await LaneProbe.authKind(
+            tag: "copilot", agent: missingAgent, env: dispatcherEnv, config: missingConfig)
+        XCTAssertEqual(missing, .unreachable("copilot not found on PATH"))
+
+        let overlayJSON = """
+        {"agents":{"copilot":{"command":["copilot"],"env":{"PATH":"\(dir.path)"}}}}
+        """
+        let overlayConfig = try JSONDecoder().decode(AgentsConfig.self, from: Data(overlayJSON.utf8))
+        let overlayAgent = try XCTUnwrap(overlayConfig.agents["copilot"])
+        let ready = await LaneProbe.authKind(
+            tag: "copilot", agent: overlayAgent, env: dispatcherEnv, config: overlayConfig)
+        XCTAssertEqual(ready, .ready)
+    }
+
+    private static func executable(named: String, on path: String) -> Bool {
+        path.split(separator: ":").contains { dir in
+            FileManager.default.isExecutableFile(
+                atPath: URL(fileURLWithPath: String(dir)).appendingPathComponent(named).path)
+        }
+    }
+
     func testCronCredentialIsNeedsHumanPerJob() {
         let issues = LanePreflight.cronBlocked([
             .init(name: "morning brief", status: "blocked_config", error: "provider credential missing"),
