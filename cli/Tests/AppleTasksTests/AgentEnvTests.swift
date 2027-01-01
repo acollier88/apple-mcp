@@ -109,8 +109,7 @@ final class AgentEnvTests: XCTestCase {
         XCTAssertFalse(copilot.command?.contains("--no-bash-env") ?? true)
         XCTAssertEqual(copilot.envPassthrough, ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"])
         XCTAssertTrue(config.autoPool().contains("copilot"))
-        XCTAssertNotNil(config.agents["conductor"])
-        XCTAssertFalse(config.autoPool().contains("conductor"))
+        XCTAssertEqual(try XCTUnwrap(config.agents["conductor"]).auto, false)
         for (tag, lane) in config.agents {
             if let template = lane.promptTemplate {
                 XCTAssertTrue(template.contains(PromptTemplate.begin("TASK NOTES")), tag)
