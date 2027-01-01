@@ -116,6 +116,17 @@ final class AgentEnvTests: XCTestCase {
         }
     }
 
+    /// No `modelPrefs`: built-in lanes come first in their default order, then
+    /// custom lanes, even one that sorts before them.
+    func testAutoPoolDefaultOrderPutsCopilotBeforeCustomLanes() throws {
+        let json = #"""
+        {"agents": {"aaa": {"command": ["x"]}, "copilot": {"command": ["copilot"]},
+                    "antigravity": {"command": ["agy"]}, "claude": {"command": ["claude"]}}}
+        """#
+        let config = try JSONDecoder().decode(AgentsConfig.self, from: Data(json.utf8))
+        XCTAssertEqual(config.autoPool(), ["claude", "antigravity", "copilot", "aaa"])
+    }
+
     func testUnknownEnvModeRejected() {
         let json = #"{"agents": {"a": {"command": ["x"], "envMode": "sandbox"}}}"#
         XCTAssertThrowsError(try JSONDecoder().decode(AgentsConfig.self, from: Data(json.utf8)))

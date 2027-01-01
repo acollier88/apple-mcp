@@ -158,7 +158,9 @@ final class DispatchE2ETests: XCTestCase {
         let binary = root.appendingPathComponent("copilot")
         let script = """
         #!/bin/sh
-        if [ "$1" = "--version" ]; then echo "copilot test"; exit 0; fi
+        seen="${E2E_UNRELATED_TOKEN-unset} ${GH_TOKEN-unset} ${COPILOT_DISABLE_LOGIN_SHELL_ENV-unset}"
+        if [ "$1" = "--version" ]; then echo "$seen" > "$FAKE_PROBE"; echo "copilot test"; exit 0; fi
+        echo "$seen" > "$FAKE_ENV"
         printf '%s\\n' "$@" > "$FAKE_ARGS"
         pwd > "$FAKE_CWD"
         cat > "$FAKE_PROMPT"
@@ -174,6 +176,13 @@ final class DispatchE2ETests: XCTestCase {
         let args = root.appendingPathComponent("args")
         let cwd = root.appendingPathComponent("cwd")
         let prompt = root.appendingPathComponent("prompt")
+        let probeSeen = root.appendingPathComponent("probe-env")
+        let runSeen = root.appendingPathComponent("run-env")
+        // A secret the lane does not list, and one it does.
+        for (key, value) in ["E2E_UNRELATED_TOKEN": "leaked", "GH_TOKEN": "passed"] {
+            savedEnv[key] = ProcessInfo.processInfo.environment[key]
+            setenv(key, value, 1)
+        }
         let exampleURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -185,8 +194,14 @@ final class DispatchE2ETests: XCTestCase {
         var command = try XCTUnwrap(lane["command"] as? [String])
         command[0] = binary.path
         lane["command"] = command
-        lane["env"] = ["FAKE_ARGS": args.path, "FAKE_CWD": cwd.path, "FAKE_PROMPT": prompt.path]
+        var laneEnv = try XCTUnwrap(lane["env"] as? [String: String])
+        for (key, file) in ["FAKE_ARGS": args, "FAKE_CWD": cwd, "FAKE_PROMPT": prompt,
+                            "FAKE_PROBE": probeSeen, "FAKE_ENV": runSeen] {
+            laneEnv[key] = file.path
+        }
+        lane["env"] = laneEnv
         let config: [String: Any] = [
+            "envMode": try XCTUnwrap(example["envMode"] as? String),
             "agents": ["copilot": lane], "workdirs": ["repo": repo.path],
             "requireAutoTag": true, "notifyOn": "none", "autoBudget": "off",
         ]
@@ -205,11 +220,46 @@ final class DispatchE2ETests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: args, encoding: .utf8).contains("--allow-all-tools"))
         XCTAssertFalse(try String(contentsOf: args, encoding: .utf8).contains("Build a feature"))
         XCTAssertTrue(try String(contentsOf: prompt, encoding: .utf8).contains("Build a feature"))
+        // The probe ran, and both processes got the lane's filtered environment.
+        XCTAssertEqual(try String(contentsOf: probeSeen, encoding: .utf8), "unset passed 1\n")
+        XCTAssertEqual(try String(contentsOf: runSeen, encoding: .utf8), "unset passed 1\n")
 
         let automatic = store.add("[auto][repo] An automatic task")
         try await pass()
         XCTAssertEqual(rows().first { $0.taskId == store.id(automatic) }?.agent, "copilot")
         XCTAssertTrue(try String(contentsOf: prompt, encoding: .utf8).contains("An automatic task"))
+    }
+
+    /// The probe resolves commands on the lane's own PATH, and a failed probe
+    /// leaves the task queued. The helper name is unique, so this holds on a
+    /// Mac that has the real Copilot CLI installed.
+    func testCopilotProbeUsesLanePathAndFailureKeepsTaskQueued() async throws {
+        let helper = "copilot-e2e-helper"
+        let bin = root.appendingPathComponent("lane-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let binary = root.appendingPathComponent("copilot")
+        for (url, script) in [(binary, "#!/bin/sh\nexec \(helper)\n"),
+                              (bin.appendingPathComponent(helper), "#!/bin/sh\nexit 0\n")] {
+            try script.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        func configureCopilot(env: [String: String]) throws {
+            let config: [String: Any] = [
+                "agents": ["copilot": ["command": [binary.path], "promptVia": "stdin", "env": env] as [String: Any]],
+                "requireAutoTag": true, "notifyOn": "none", "autoBudget": "off",
+            ]
+            try JSONSerialization.data(withJSONObject: config).write(to: AgentsConfig.url)
+        }
+        let task = store.add("[auto][copilot] Build a feature")
+
+        try configureCopilot(env: [:])
+        try await pass()
+        XCTAssertTrue(rows().isEmpty)
+        XCTAssertEqual(Set(tags(task)), ["auto", "copilot"])
+
+        try configureCopilot(env: ["PATH": bin.path])
+        try await pass()
+        XCTAssertEqual(rows().map(\.status), ["succeeded"])
     }
 
     func testCompletedRunIsVerified() async throws {
