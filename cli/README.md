@@ -267,7 +267,8 @@ details and self-complete instructions. A leading tag that matches an
 `[auto]` with no lane tag walks `modelPrefs.auto` and takes the first
 **available** worker (command/llm present, under `maxConcurrent`, gates
 pass; `worktree: true` lanes need a workdir tag). Classifier/ops lanes
-(`triage`, `local`, `jev`, `doctor`, `heal`) are never in the auto pool. If nothing is
+(`triage`, `local`, `jev`, `doctor`, `heal`) and lanes with `"auto": false`
+are never in the auto pool. If nothing is
 available the task stays queued — it is not `[failed]`. Config at
 `~/.config/apple-tasks/agents.json`:
 
@@ -347,7 +348,7 @@ notification, not code. Dedupe is enforced by both the dispatch ledger
 and the `[dispatched]`/`[failed]` tags. Always test routing with
 `apple-tasks dispatch --dry-run` first.
 
-Starter config (includes **cursor**, **hermes**, **doctor**, **heal**, claude, copilot, antigravity, triage):
+Starter config (includes **cursor**, **hermes**, **doctor**, **heal**, claude, copilot, antigravity, conductor, triage):
 [`examples/agents.json`](../examples/agents.json).
 
 ### Supported agent CLIs
@@ -363,6 +364,7 @@ Any argv template works; these are the lanes the example config ships:
 | `claude` | `claude` | `-p --permission-mode acceptEdits` |
 | `copilot` | [`copilot`](https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli) | Piped prompt, `--allow-all-tools --trust-folder`, isolated worktree. Install and authenticate (`copilot login`) first; tag a task `[auto][copilot][repo-tag]`. |
 | `antigravity` | `agy` | sandbox + skip-permissions |
+| `conductor` | [`conductor`](https://github.com/microsoft/conductor) | Runs a multi-step workflow you write. Set the workflow path; it receives the whole task prompt as the `task` input and must complete the task itself, or a repeating task will not move on. `--gates fail` stops at a human approval step instead of waiting. `"auto": false`: runs only when tagged `[conductor]`. |
 | `triage` | `agy` / `"local"` | cheap classifier, or on-device via `triage.agent: "local"` |
 | `jev` | TypeSafe Jev (cloud) | reserved seat like `local`; `triage --agent jev` or `"triage": {"agent": "jev"}`; typed questions with calibrated confidence; `applyConfidence`/`reviewConfidence` gating; needs `TYPESAFE_API_KEY`; never in the auto pool |
 | *(BYOM)* | — | `"llm": { … }` OpenAI-compatible profile (no tools) |

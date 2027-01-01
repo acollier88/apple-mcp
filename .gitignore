@@ -19,6 +19,9 @@ research/ClaudeLanguageModel/build/
 .env
 local.env
 
+# Personal Conductor workflows; point a lane at them from agents.json.
+/conductor/
+
 # Python
 __pycache__/
 *.pyc

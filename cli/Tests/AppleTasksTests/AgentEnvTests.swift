@@ -109,6 +109,8 @@ final class AgentEnvTests: XCTestCase {
         XCTAssertFalse(copilot.command?.contains("--no-bash-env") ?? true)
         XCTAssertEqual(copilot.envPassthrough, ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"])
         XCTAssertTrue(config.autoPool().contains("copilot"))
+        XCTAssertNotNil(config.agents["conductor"])
+        XCTAssertFalse(config.autoPool().contains("conductor"))
         for (tag, lane) in config.agents {
             if let template = lane.promptTemplate {
                 XCTAssertTrue(template.contains(PromptTemplate.begin("TASK NOTES")), tag)
@@ -125,6 +127,15 @@ final class AgentEnvTests: XCTestCase {
         """#
         let config = try JSONDecoder().decode(AgentsConfig.self, from: Data(json.utf8))
         XCTAssertEqual(config.autoPool(), ["claude", "antigravity", "copilot", "aaa"])
+    }
+
+    func testAutoFalseKeepsALaneOutOfThePool() throws {
+        func pool(_ rest: String) throws -> [String] {
+            let json = #"{"agents": {"a": {"command": ["x"]}, "b": {"command": ["x"], "auto": false}}"# + rest + "}"
+            return try JSONDecoder().decode(AgentsConfig.self, from: Data(json.utf8)).autoPool()
+        }
+        XCTAssertEqual(try pool(""), ["a"])
+        XCTAssertEqual(try pool(#", "modelPrefs": {"auto": ["b", "a"]}"#), ["a"])
     }
 
     func testUnknownEnvModeRejected() {
