@@ -103,6 +103,25 @@
       "maxConcurrent": 1,
       "envPassthrough": []
     },
+    "conductor": {
+      "description": "Runs a Microsoft Conductor workflow instead of a single prompt",
+      "command": [
+        "conductor",
+        "--silent",
+        "run",
+        "/path/to/workflow.yaml",
+        "--no-interactive",
+        "--gates",
+        "fail",
+        "--input",
+        "task={prompt}"
+      ],
+      "auto": false,
+      "worktree": false,
+      "timeoutMinutes": 60,
+      "maxConcurrent": 1,
+      "envPassthrough": []
+    },
     "doctor": {
       "command": [
         "agent",

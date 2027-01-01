@@ -22,6 +22,9 @@ struct AgentsConfig: Codable {
         let timeoutMinutes: Int?
         /// Same in seconds; wins over `timeoutMinutes` (short lanes, tests).
         var timeoutSeconds: Int? = nil
+        /// `false` keeps this lane out of the `[auto]` pool, so it only runs when a
+        /// task names it. For lanes that do one fixed job.
+        var auto: Bool? = nil
         /// Max simultaneous runs for THIS agent (default: no per-agent cap).
         let maxConcurrent: Int?
         /// Extra environment variables for the agent process (IDEAS #51) —
@@ -322,7 +325,7 @@ struct AgentsConfig: Codable {
         }
         for raw in seeds {
             let t = raw.lowercased()
-            guard agents[t] != nil,
+            guard let lane = agents[t], lane.auto != false,
                   !Self.autoPoolExcluded.contains(t),
                   seen.insert(t).inserted else { continue }
             out.append(t)
